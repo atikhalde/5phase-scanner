@@ -460,7 +460,7 @@ def build_pullback_pdf(df: pd.DataFrame, out_path: str | Path,
     active_df = df[df["status"] == "active"] if "status" in df else df.iloc[0:0]
     nets = [float(v) for v in closed_df["net_pct"].astype(float)] if len(closed_df) else []
 
-    preset = str(params_meta.get("preset_name", "v2")).upper()
+    preset = str(params_meta.get("preset_name", "v2_exact")).upper()
     n_sym = summary_meta.get("n_symbols", 0)
     n_ev = summary_meta.get("n_events", 0)
     entry_bars = params_meta.get("entry_bars") or [2, 3]

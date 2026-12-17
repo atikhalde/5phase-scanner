@@ -439,11 +439,24 @@ def test_report_builds_with_and_without_study(tmp_path=None):
     assert full.stat().st_size > plain.stat().st_size
 
 
-def test_research_workflow_exposes_buffered_preset_but_defaults_to_v2():
+def test_workflow_and_cli_default_to_v2_exact():
+    from pullback_5phase import DEFAULT_PRESET, PRESET_CHOICES
+
+    assert DEFAULT_PRESET == "v2_exact"
+    assert PRESET_CHOICES[0] == "v2_exact"
+    assert PullbackParams.from_preset("").preset_name == "v2_exact"
+
     wf = (Path(__file__).parent / ".github/workflows/pullback_5phase_backtest.yml").read_text()
     assert "workflow_dispatch" in wf
-    assert 'default: "v2"' in wf, "the buffered variant must never become the default"
-    assert "- v2_buffered" in wf, "manual workflow should expose the additive buffered preset"
-    assert "- v2_exact" in wf, "manual workflow should expose the exact weekly-V2 parity preset"
-    assert "- v2_edge" in wf, "manual workflow should expose the optimized preset"
+    assert 'default: "v2_exact"' in wf, "the research workflow must default to v2_exact"
+    assert "inputs.preset || 'v2_exact'" in wf, "empty preset input must resolve to v2_exact"
+    opts = [ln.strip("- ").strip() for ln in wf.splitlines() if ln.strip().startswith("- v")]
+    opts = [o for o in opts if o in ("v1", "v2", "v2_exact", "v2_edge", "v2_buffered",
+                                     "v2_single", "v2_norally")]
+    assert len(opts) == len(set(opts)), f"duplicate preset options: {opts}"
+    for p in ("v2", "v2_buffered", "v2_edge", "v2_single", "v2_norally", "v1"):
+        assert p in opts, f"workflow should still expose {p}"
     assert "--full-study" in wf, "manual workflow keeps the full study enabled"
+
+    alert = (Path(__file__).parent / "pullback_5phase_alert.py").read_text()
+    assert "default=DEFAULT_PRESET" in alert, "live alert must default to the same preset"

@@ -63,7 +63,8 @@ ROOT = Path(__file__).resolve().parent
 log = logging.getLogger("pullback_5phase")
 
 HORIZONS = (1, 3, 5, 10, 20)
-PRESET_CHOICES = ("v2", "v2_edge", "v2_exact", "v2_buffered", "v2_single", "v2_norally", "v1")
+PRESET_CHOICES = ("v2_exact", "v2", "v2_edge", "v2_buffered", "v2_single", "v2_norally", "v1")
+DEFAULT_PRESET = "v2_exact"   # weekly V2 rules verbatim + 5-phase breakout anchor
 DEFAULT_CAPITAL = 100000.0
 
 
@@ -131,7 +132,7 @@ class PullbackParams:
 
     @classmethod
     def from_preset(cls, preset: str) -> "PullbackParams":
-        p = str(preset or "v2").strip().lower()
+        p = str(preset or DEFAULT_PRESET).strip().lower()
         if p == "v1":
             return cls(
                 preset_name="v1",
@@ -1690,7 +1691,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="5-Phase Breakout + 2-3 Candle Pullback Backtest")
     ap.add_argument("--data-dir", type=str, default="", help="Directory of per-symbol daily CSVs (eod2)")
     ap.add_argument("--symbols", type=str, default="", help="Comma-separated symbols (yfinance/Dhan fetch)")
-    ap.add_argument("--preset", type=str, default="v2", choices=list(PRESET_CHOICES))
+    ap.add_argument("--preset", type=str, default=DEFAULT_PRESET, choices=list(PRESET_CHOICES))
     ap.add_argument("--entry-mode", type=str, default="preset", choices=["preset", "turn", "dip", "high_break"])
     ap.add_argument("--entry-bars", type=str, default="", help="e.g. 2,3")
     ap.add_argument("--breakout-low-buffer-atr", type=float, default=None,
