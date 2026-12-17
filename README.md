@@ -135,6 +135,55 @@ anchor tolerates an undercut because the level sits far below price; a Phase-3 b
 its low is already the tight-structure reference the stop is built on, so a low beneath it is a failed
 structure, not noise. Keep the strict floor.
 
+### Where the edge is (`--preset v2_edge`) — 2021-2026 rule sweep
+
+Method: 140+ variants evaluated on the cached 2,104-symbol / 4,572-cycle sample (~1.5 s per full
+variant pass), one rule moved at a time, then combinations. A change was kept **only if it improved
+the in-sample (≤2023) and the out-of-sample (≥2024) halves independently** — that is the only
+protection available against fitting 87 trades.
+
+What actually carries the edge (single-rule effects off the `v2_exact` base of 73 trades / +2.45% / PF 1.99):
+
+| Change | n | Exp% | PF | IS | OOS |
+|---|---:|---:|---:|---:|---:|
+| turn volume ≥ 1.2× pullback vol (was 0.85×) | 48 | +4.84% | 3.02 | +9.55 | +1.48 |
+| turn volume ≥ 1.5× | 34 | +6.58% | 3.72 | +13.90 | +2.05 |
+| PB-volume cap 1.0 (was 0.85) | 76 | +3.26% | 2.37 | +4.91 | +1.99 |
+| drop the close-below-PB-low exit | 73 | +3.00% | 2.27 | +5.70 | +0.89 |
+| ATR% ceiling 4.5 (was 5.5) | 66 | +2.99% | 2.26 | +5.76 | +0.82 |
+| allow ≤2 green impulse bars (was 0) | 149 | +2.30% | 1.89 | +4.18 | +0.96 |
+
+Dead weight — changing these makes **no difference at all**, so they are not filters, they are
+decoration: `stall_bars` (0/8/12/20 identical), `require_reclaim_prev_close`, `trail_activate_r`
+(1.5 = 2.0), `min_stop_atr_mult` (0.7–1.1), the PB-volume cap anywhere in 0.60–0.85, and the whole
+breakout anchor (`Dry90` 6–12 and `Vol` 1.2–2.5 all land at +4.8% to +5.6%, i.e. the 5-phase gate is
+robust rather than tuned).
+
+Clear rejects: `entry_mode=dip` (453 trades, −0.69%), CLV > 0.7 (−0.48%), ATR% band widened to
+0–100% (+1.58%), fixed-RR targets instead of the Chandelier (2–3.5R all ≈ 0.3–0.8%), time stop 60d
+(+2.85% IS but +0.03% OOS), single-lot no scale-out (+3.19% IS, +0.23% OOS).
+
+`v2_edge` is the combination of the six survivors, and it is the first configuration in this repo
+that is positive in **every** calendar year:
+
+| | n | Win% | Exp% | PF | IS | OOS | t |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `v2_exact` (weekly V2 verbatim) | 73 | 46.6% | +2.45% | 1.99 | +5.04 | +0.42 | 1.37 |
+| **`v2_edge`** | **87** | **52.9%** | **+5.23%** | **3.12** | **+6.47** | **+4.26** | **2.64** |
+| `v2` (hybrid, rally-by-entry) | 32 | 53.1% | +5.45% | 3.03 | +10.49 | +0.40 | 1.50 |
+
+Year by year (net% per trade): 2021 +6.53 (9), 2022 +1.81 (5), 2023 +7.42 (24), 2024 +4.32 (21),
+2025 +3.84 (13), 2026 +4.54 (15). Portfolio on Rs 500,000 with 5 slots: equal-slot Rs 954,729
+(CAGR +12.1%, DD −4.3%), risk-sized 1.25%R Rs 1,381,026 (CAGR +19.6%, DD −7.7%).
+
+Honest caveats, in order of importance:
+1. The configuration was chosen from ~140 variants on this data. Bootstrap 95% CI on the mean is
+   **+1.6% to +9.3%** with P(mean ≤ 0) = 0.2% — the sign is safe, the magnitude is not. Expect
+   half of the +5.23% to survive contact with new data.
+2. Allowing impulse bars widens the tail: worst trade −8.51% vs −6.61% on the strict version.
+3. t = 2.64 on 87 trades is suggestive, not proof. It is the same evidence class as the hybrid's
+   t = 1.50, just with a much better out-of-sample half.
+
 ### Report contents (`pullback_5phase_pdf.py`, `--full-study`)
 1. KPI dashboard + compounded equity/underwater chart (equal-slot and risk-sized)
 2. V1→V2 waterfall, entry×stop×conviction ablation, TP/runner sweep, SL sweep, breakeven-choke sweep

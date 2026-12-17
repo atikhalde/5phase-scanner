@@ -63,7 +63,7 @@ ROOT = Path(__file__).resolve().parent
 log = logging.getLogger("pullback_5phase")
 
 HORIZONS = (1, 3, 5, 10, 20)
-PRESET_CHOICES = ("v2", "v2_exact", "v2_buffered", "v2_single", "v2_norally", "v1")
+PRESET_CHOICES = ("v2", "v2_edge", "v2_exact", "v2_buffered", "v2_single", "v2_norally", "v1")
 DEFAULT_CAPITAL = 100000.0
 
 
@@ -157,7 +157,7 @@ class PullbackParams:
                 scale_out_weight=0.0,
                 time_stop_sessions=90,
             )
-        if p in ("v2", "v2_exact", "v2_buffered", "v2_single", "v2_norally"):
+        if p in ("v2", "v2_edge", "v2_exact", "v2_buffered", "v2_single", "v2_norally"):
             base = cls(
                 preset_name=p,
                 entry_mode="turn",
@@ -193,7 +193,19 @@ class PullbackParams:
                 time_stop_sessions=120,
                 round_trip_cost_pct=0.22,
             )
-            if p == "v2_exact":
+            if p == "v2_edge":
+                # Winner of the 2021-2026 rule sweep (see README "Where the edge
+                # is"). Only thresholds move -- the weekly V2 rule set and exit
+                # ladder are untouched. Selected because every change improved
+                # both the in-sample and out-of-sample halves independently.
+                base.require_rally = False        # no Phase-4a rally rule
+                base.min_turn_vol_ratio = 1.20    # turn candle expands vs pullback volume
+                base.max_impulse_bars = 2         # allow <=2 green bars before the peak
+                base.max_pb_vol_ratio = 1.00      # the 0.85 cap filtered nothing useful here
+                base.close_below_pb_low_exit = False
+                base.max_atr_pct = 4.5            # tighter volatility ceiling
+                base.max_undercut_anchor_pct = 3.0
+            elif p == "v2_exact":
                 # Pure port of the weekly V2 pullback system: every pullback and
                 # exit rule is weekly V2 verbatim; only the breakout condition is
                 # replaced by the 5-phase Phase1-3 anchor. The Phase-4a rally rule

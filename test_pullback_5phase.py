@@ -186,6 +186,23 @@ def test_v2_exact_admits_a_setup_the_hybrid_rejects_for_missing_rally():
     assert trade.rally_confirmed == "n/a"
 
 
+def test_v2_edge_is_the_measured_sweep_winner_and_nothing_else():
+    from dataclasses import asdict
+
+    edge = PullbackParams.from_preset("v2_edge")
+    exact = PullbackParams.from_preset("v2_exact")
+    a, b = asdict(edge), asdict(exact)
+    diff = {k for k in b if a[k] != b[k]}
+    assert diff == {"preset_name", "min_turn_vol_ratio", "max_impulse_bars",
+                    "max_pb_vol_ratio", "close_below_pb_low_exit",
+                    "max_atr_pct", "max_undercut_anchor_pct"}, sorted(diff)
+    # The weekly V2 exit ladder and stop must be untouched by the optimization.
+    assert (edge.stop_mode, edge.stop_atr_mult, edge.scale_out_weight,
+            edge.scale_out_r, edge.post_scale_stop_r, edge.chandelier_atr_mult) == \
+           ("tight_struct", 1.75, 0.35, 1.40, -0.50, 3.8)
+    assert edge.require_rally is False
+
+
 def test_compute_stop_modes():
     p = PullbackParams.from_preset("v2")
     assert compute_stop(p, 100.0, 95.0, 90.0, 2.0) < 100.0
@@ -428,4 +445,5 @@ def test_research_workflow_exposes_buffered_preset_but_defaults_to_v2():
     assert 'default: "v2"' in wf, "the buffered variant must never become the default"
     assert "- v2_buffered" in wf, "manual workflow should expose the additive buffered preset"
     assert "- v2_exact" in wf, "manual workflow should expose the exact weekly-V2 parity preset"
+    assert "- v2_edge" in wf, "manual workflow should expose the optimized preset"
     assert "--full-study" in wf, "manual workflow keeps the full study enabled"
