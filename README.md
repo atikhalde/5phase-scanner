@@ -74,21 +74,52 @@ python full_scanner.py
 - **Live alert:** `python pullback_5phase_alert.py --mode intraday|postclose|explain|digest` (workflow: `pullback_5phase_alert.yml`, **15:16 IST forming** + **16:15 IST confirm/tracking**). Book in `pullback_5phase_state.json`; Telegram dedup via shared `alert_state.py`.
 - **Tests:** `python -m pytest test_pullback_5phase.py -q`
 
-**Measured baseline** — full NSE archive (`eod2_data`, 2,057 symbols with ≥200 bars), breakouts from 2021-01-01 to 2026-12-17, V2 preset:
+**Measured baseline** — full NSE archive (`eod2_data`, 2,057 symbols with ≥200 bars), breakouts from 2021-01-01 to 2026-12-17, V2 preset (`--full-study`):
 
-| Metric | V2 Hybrid | V1 Base (3R) | Turn + PB_Low SL | Blind Dip |
-|---|---:|---:|---:|---:|
-| Trades | 32 | 137 | 137 | 256 |
-| Win rate | **53.1%** | 34.3% | 28.5% | 23.8% |
-| Expectancy | **+5.45% (+1.00R)** | +2.60% (+0.33R) | +0.35% (+0.10R) | −0.64% (−0.25R) |
-| Profit factor | **3.03** | 1.47 | 1.08 | 0.66 |
-| IS ≤2023 / OOS ≥2024 | +10.49% / +0.40% | +5.21% / −0.29% | +1.81% / −1.27% | −0.79% / −0.39% |
+| Metric | V2 Hybrid |
+|---|---:|
+| Resolved setups | 32 (from 4,572 breakout cycles → **0.7%**) |
+| Win rate / Break-even win% | **53.1%** / 27.2% (edge +25.9 pts) |
+| Net expectancy | **+5.45% (+1.00R)** |
+| Profit factor / Payoff | 3.03 / 2.67× |
+| Avg win / Avg loss | +15.31% / −5.73% |
+| 1R (avg risk) / worst trade | 5.27% / −6.61% |
+| IS ≤2023 / OOS ≥2024 | +10.49% / **+0.40%** |
+| Fixed PnL (Rs 1L/trade) | Rs +174,284 (avg +5,446) |
+| Equal-slot 5×1L | Rs 674,284 (CAGR +5.5%, DD −6.3%) |
+| Risk-sized 1.25%R | Rs 722,979 (CAGR +6.9%, DD −9.9%) |
 
-4,572 5-phase breakout cycles → 32 qualifying pullbacks (**0.7%**), i.e. ~5 trades/year.
-Best +85.5% (`FSL`), worst −6.61%, median hold 14 sessions, exits 50% trail-stop / 44% stop.
-Read this as *very* selective: the in-sample edge fades in 2025–26, so the filters are cheap
-insurance but no guarantee — `v2_norally` (7-day rally window, mild look-ahead) gives 61 trades
-at +3.53% for comparison.
+Waterfall from the same 4,572 cycles (each step adds one filter):
+
+| Step | n | Win% | Exp% | PF | IS / OOS |
+|---|---:|---:|---:|---:|---|
+| S0†. V1 baseline (k=2..4, 2ATR SL, 3R) | 402 | 37.1% | +3.13% | 1.55 | +4.72 / +1.31 |
+| S1†. k=(2,3) only | 359 | 38.4% | +3.83% | 1.72 | +5.72 / +1.77 |
+| S2†. + CLV≥0.60 + ATR% band | 171 | 40.4% | +4.33% | 1.91 | +6.34 / +2.29 |
+| S3†. + turn-volume expansion | 86 | 38.4% | +3.63% | 1.73 | +5.38 / +1.95 |
+| **S4. + rally confirmed BY entry** | 59 | 42.4% | +4.69% | 1.98 | +7.33 / +1.56 |
+| S5. + TightStruct/close/stall SL | 32 | 34.4% | +1.68% | 1.47 | +3.75 / -0.39 |
+| S6a. single-lot Chandelier 3.6× | 32 | 31.2% | +6.55% | 2.93 | +13.99 / -0.89 |
+| **S6b. V2 Precision** | 32 | 53.1% | +5.45% | 3.03 | +10.49 / +0.40 |
+
+† = Phase-4a rally allowed the full 7-session window (look-ahead, attribution only). From S4 on the
+rally must confirm by the entry bar, so every number is live-honest. Note S3 and S5 each lower raw
+expectancy on their own — they earn their place only in combination (S5 cuts the worst single loss from
+−16.1% to −6.6% and the average loss from −8.3% to −5.5%), which is exactly why the report shows
+every step instead of just the winner.
+
+Read this honestly: the edge is real in-sample and nearly flat out-of-sample (+0.40%), on 32 trades
+over six years. The sweeps in the PDF show the filters are individually justified, but 32 samples
+cannot prove a 12-filter recipe — treat the report as hypothesis generation, not validation.
+`v2_norally` (61 trades, +3.53%) and the V1 base (137 trades, +2.60%) bracket the estimate.
+
+### Report contents (`pullback_5phase_pdf.py`, `--full-study`)
+1. KPI dashboard + compounded equity/underwater chart (equal-slot and risk-sized)
+2. V1→V2 waterfall, entry×stop×conviction ablation, TP/runner sweep, SL sweep, breakeven-choke sweep
+3. Entry-filter threshold sweeps (CLV, depth, PB vol, turn vol, RVOL, ATR% band, anchor undercut) + feature slices
+4. Temporal stability (year, IS/OOS, exit reason, hold bucket), forward horizons, MFE/MAE quantiles
+5. Live setups at cutoff, top winners/losers, return distribution, per-symbol summary
+6. Complete trade register (execution + entry-quality parts) and point-in-time methodology/caveats
 
 ## Add-on alert: Shake-Low → Green Next Day (2026-09-25)
 

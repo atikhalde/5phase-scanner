@@ -42,6 +42,10 @@ on:
         description: "Optional pullback candle numbers override (e.g. 2,3 - leave blank for preset)"
         type: string
         default: ""
+      full_study:
+        description: "Run the full optimization study (waterfall, TP/SL/runner sweeps, slices) - slow"
+        type: boolean
+        default: true
   repository_dispatch:
     types: [pullback_5phase_backtest]
 
@@ -81,17 +85,21 @@ jobs:
           PB_END: ${{ inputs.end }}
           PB_MODE: ${{ inputs.entry_mode }}
           PB_BARS: ${{ inputs.entry_bars }}
+          PB_STUDY: ${{ inputs.full_study || 'true' }}
         run: |
           set -euo pipefail
           ARGS=(
             --preset "$PB_PRESET"
             --data-dir /tmp/eod2_data/daily
             --start "$PB_START"
-            --compare-matrix
             --csv-out pullback_5phase_trades.csv
             --pdf-out pullback_5phase_report.pdf
             --show-trades 20
           )
+          # Full optimization study (waterfall / sweeps / slices) is on by default.
+          if [[ "$PB_STUDY" == "true" ]]; then
+            ARGS+=(--full-study)
+          fi
           if [[ -n "$PB_END" ]]; then
             ARGS+=(--end "$PB_END")
           fi
@@ -101,6 +109,7 @@ jobs:
           if [[ -n "$PB_BARS" ]]; then
             ARGS+=(--entry-bars "$PB_BARS")
           fi
+          echo "args: ${ARGS[*]}"
           python pullback_5phase.py "${ARGS[@]}"
           # Zero qualifying setups is a legitimate research outcome - warn, don't fail.
           if [[ ! -s pullback_5phase_trades.csv ]]; then

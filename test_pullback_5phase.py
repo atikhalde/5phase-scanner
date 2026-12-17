@@ -259,3 +259,76 @@ def test_telegram_formatters():
     ex = {**tr, "exit_reason": "stop", "exit_price": 100.0, "exit_session": "2024-01-05",
           "net_pct": -4.0, "r_multiple": -1.0, "sessions_held": 1}
     assert "EXIT" in format_pullback_exit(ex, "RELIANCE.NS")
+
+
+# --------------------------------------------------------------------------- #
+#  Study / report
+# --------------------------------------------------------------------------- #
+def test_portfolio_curves_monotone_accounting():
+    from pullback_5phase import portfolio_curves, PullbackTrade, PullbackParams
+
+    def mk(net, risk, exit_s, entry_s, sym):
+        return PullbackTrade(
+            symbol=sym, breakout_session=entry_s, entry_session=entry_s, candle_num=2,
+            peak_offset=0, entry_mode="turn", anchor_high=100.0, anchor_date=entry_s,
+            days_since=120, dry90=10, dry30=4, entry=100.0, stop=95.0, target=None,
+            risk_pct=risk, rr_planned=None, pb_depth_pct=2.0, pb_depth_atr=1.0,
+            pb_vol_ratio=0.5, turn_clv=0.8, brk_rvol=2.0, brk_close=101.0, status="closed",
+            exit_session=exit_s, exit_price=100.0, exit_reason="stop", sessions_held=3,
+            net_pct=net, r_multiple=net / max(risk, 1e-9),
+        )
+
+    trades = [mk(+10.0, 5.0, "2024-01-05", "2024-01-02", "A"),
+              mk(-5.0, 5.0, "2024-02-05", "2024-02-01", "B"),
+              mk(+20.0, 5.0, "2024-03-05", "2024-03-01", "C")]
+    curves = portfolio_curves(trades, capital=100_000.0, slots=5)
+    assert curves["start"] == 500_000.0
+    # fixed Rs 1L per trade: +10k, -5k, +20k
+    assert abs(curves["equal_final"] - (500_000 + 10_000 - 5_000 + 20_000)) < 1.0
+    assert curves["equal_dd"] <= 0.0
+    assert len(curves["equal"]) == 3
+    assert curves["risk_final"] != curves["equal_final"]
+
+
+def test_build_study_sections():
+    from pullback_5phase import build_study, causal_daily_features
+
+    df = _make_daily(320)
+    params = PullbackParams.from_preset("v2")
+    params.min_atr_pct, params.max_atr_pct = 0.0, 100.0
+    from pullback_5phase import backtest_symbol_pullback
+    evs, trs = backtest_symbol_pullback("TEST", df, params, None, 100_000.0)
+    feats = {"TEST": causal_daily_features(df.sort_values("Date").reset_index(drop=True))}
+    study = build_study([("TEST", df, evs)], feats, params, trs, capital=100_000.0, verbose=False)
+    for key in ("kpi", "waterfall", "ablation", "tp_sweep", "sl_sweep", "runner_sweep",
+                "slices", "thresholds", "temporal", "horizons", "excursions", "symbols"):
+        assert key in study, key
+    assert len(study["waterfall"]) >= 6
+    assert len(study["ablation"]) >= 6
+    assert study["kpi"]["portfolio"]["start"] == 500_000.0
+
+
+def test_report_builds_with_and_without_study(tmp_path=None):
+    import tempfile, pathlib
+    from pullback_5phase_pdf import build_pullback_pdf
+    from pullback_5phase import (backtest_symbol_pullback, causal_daily_features,
+                                 build_study, trades_to_dataframe, asdict)
+
+    df = _make_daily(320)
+    params = PullbackParams.from_preset("v2")
+    params.min_atr_pct, params.max_atr_pct = 0.0, 100.0
+    evs, trs = backtest_symbol_pullback("TEST", df, params, None, 100_000.0)
+    outdir = pathlib.Path(tempfile.mkdtemp())
+    frame = trades_to_dataframe(trs)
+    meta = {"n_symbols": 1, "n_events": len(evs)}
+
+    plain = build_pullback_pdf(frame, outdir / "plain.pdf", params_meta=asdict(params),
+                               summary_meta=meta, capital=100_000.0)
+    assert plain.exists() and plain.stat().st_size > 1000
+
+    feats = {"TEST": causal_daily_features(df.sort_values("Date").reset_index(drop=True))}
+    study = build_study([("TEST", df, evs)], feats, params, trs, capital=100_000.0, verbose=False)
+    full = build_pullback_pdf(frame, outdir / "full.pdf", params_meta=asdict(params),
+                              summary_meta=meta, capital=100_000.0, study=study)
+    assert full.exists()
+    assert full.stat().st_size > plain.stat().st_size

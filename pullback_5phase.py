@@ -1059,19 +1059,36 @@ def trades_to_dataframe(trades: list[PullbackTrade]) -> pd.DataFrame:
     return pd.DataFrame(rows_out)
 
 
+def _json_safe(obj: Any) -> Any:
+    """Replace inf/nan with JSON-friendly numbers and datetimes with strings."""
+    if isinstance(obj, dict):
+        return {str(k): _json_safe(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_json_safe(v) for v in obj]
+    if isinstance(obj, float):
+        if math.isinf(obj):
+            return 999.0 if obj > 0 else -999.0
+        if math.isnan(obj):
+            return 0.0
+        return obj
+    if hasattr(obj, "isoformat"):
+        return obj.isoformat()
+    return obj
+
+
 def export_trades_csv(trades: list[PullbackTrade], out_path: Path,
                       params_meta: dict[str, Any] | None = None,
                       summary_meta: dict[str, Any] | None = None,
-                      optimization_grids: dict[str, list[dict[str, Any]]] | None = None) -> Path:
+                      optimization_grids: dict[str, Any] | None = None,
+                      study: dict[str, Any] | None = None) -> Path:
     out_path.parent.mkdir(parents=True, exist_ok=True)
     df = trades_to_dataframe(trades)
     df.to_csv(out_path, index=False)
-    if params_meta is not None or optimization_grids is not None:
-        meta_path = out_path.with_suffix(".meta.json")
-        meta_path.write_text(json.dumps({
-            "params": params_meta or {}, "summary": summary_meta or {},
-            "optimization_grids": optimization_grids or {},
-        }, indent=2, default=str))
+    meta_path = out_path.with_suffix(".meta.json")
+    meta_path.write_text(json.dumps(_json_safe({
+        "params": params_meta or {}, "summary": summary_meta or {},
+        "optimization_grids": optimization_grids or {}, "study": study or {},
+    }), indent=2, default=str))
     return out_path
 
 
@@ -1148,6 +1165,480 @@ def run_comparison_matrix(loaded: list[tuple[str, pd.DataFrame, list[BreakoutEve
 
 
 # --------------------------------------------------------------------------- #
+#  Full research study (waterfall / sweeps / slices / portfolio curves)
+# --------------------------------------------------------------------------- #
+def _clone(base: "PullbackParams", **over) -> "PullbackParams":
+    """Copy a params object with overrides."""
+    d = asdict(base)
+    d.update(over)
+    return PullbackParams(**d)
+
+
+def _row_from_trades(label: str, trades: list["PullbackTrade"]) -> dict[str, Any]:
+    """Extended metric row for a study table."""
+    closed = [t for t in trades if t.status == "closed" and t.net_pct is not None]
+    active = [t for t in trades if t.status == "active"]
+    base = _grid_summary_row(label, trades)
+    if not closed:
+        base.update({"tp_hit_pct": 0.0, "sl_hit_pct": 0.0, "median_hold": 0.0,
+                     "payoff": 0.0, "big_15_pct": 0.0, "expectancy_r": 0.0})
+        return base
+    nets = [float(t.net_pct) for t in closed]
+    tp_hits = sum(1 for t in closed
+                  if (str(getattr(t, "leg1_hit", "no")) == "yes") or t.exit_reason == "target")
+    aw = float(base["avg_win"])
+    al = abs(float(base["avg_loss"]))
+    base.update({
+        "tp_hit_pct": tp_hits / len(closed) * 100.0,
+        "sl_hit_pct": (len(closed) - tp_hits) / len(closed) * 100.0,
+        "median_hold": float(statistics.median(t.sessions_held for t in closed)),
+        "payoff": aw / al if al > 0 else (float("inf") if aw > 0 else 0.0),
+        "big_15_pct": sum(1 for v in nets if v >= 15.0) / len(nets) * 100.0,
+        "avg_mfe": float(statistics.fmean(t.mfe_pct for t in closed)),
+        "avg_mae": float(statistics.fmean(t.mae_pct for t in closed)),
+        "n_active": len(active),
+    })
+    return base
+
+
+def _run_variant(loaded, feats_map, params: "PullbackParams", capital: float) -> list["PullbackTrade"]:
+    out: list["PullbackTrade"] = []
+    for sym, _df, evs in loaded:
+        feats = feats_map[sym]
+        for ev in evs:
+            tr = evaluate_pullback_event(ev, feats, params, capital=capital)
+            if tr is not None:
+                out.append(tr)
+    return out
+
+
+def portfolio_curves(trades: list["PullbackTrade"], capital: float = DEFAULT_CAPITAL,
+                     slots: int = 5, risk_pct: float = 1.25) -> dict[str, Any]:
+    """Chronological equal-slot (fixed Rs 1L/trade) and risk-sized (compounding) curves."""
+    closed = [t for t in trades if t.status == "closed" and t.net_pct is not None]
+    if not closed:
+        return {"labels": [], "equal": [], "risk": [], "dd_equal": [], "dd_risk": [],
+                "equal_final": capital * slots, "risk_final": capital * slots,
+                "equal_cagr": 0.0, "risk_cagr": 0.0, "equal_dd": 0.0, "risk_dd": 0.0,
+                "equal_pnl": 0.0, "risk_pnl": 0.0, "start": capital * slots,
+                "slots": slots, "risk_pct": risk_pct, "years": 0.0}
+    closed.sort(key=lambda t: (t.exit_session or "", t.symbol))
+
+    start_eq = capital * slots
+    eq = start_eq
+    eq_risk = start_eq
+    labels: list[str] = []
+    eqs: list[float] = []
+    eqr: list[float] = []
+    for t in closed:
+        eq += capital * float(t.net_pct) / 100.0
+        r_trade = max(float(t.risk_pct or 0.0), 0.01)
+        eq_risk *= 1.0 + (risk_pct / 100.0) * (float(t.net_pct) / r_trade)
+        labels.append(f"{t.symbol} {t.exit_session or ''}".strip())
+        eqs.append(eq)
+        eqr.append(eq_risk)
+
+    def _dd(series: list[float]) -> tuple[list[float], float]:
+        peak = series[0] if series else 0.0
+        dds: list[float] = []
+        worst = 0.0
+        for v in series:
+            peak = max(peak, v)
+            dd = (v / peak - 1.0) * 100.0 if peak > 0 else 0.0
+            dds.append(dd)
+            worst = min(worst, dd)
+        return dds, worst
+
+    dd_eq, worst_eq = _dd(eqs)
+    dd_rk, worst_rk = _dd(eqr)
+
+    first = date.fromisoformat(min(t.entry_session for t in closed))
+    last = date.fromisoformat(max(t.exit_session for t in closed if t.exit_session))
+    years = max((last - first).days / 365.25, 1e-6)
+
+    def _cagr(final: float) -> float:
+        return ((final / start_eq) ** (1.0 / years) - 1.0) * 100.0 if start_eq > 0 and final > 0 else 0.0
+
+    return {
+        "labels": labels, "equal": eqs, "risk": eqr,
+        "dd_equal": dd_eq, "dd_risk": dd_rk,
+        "equal_final": eqs[-1], "risk_final": eqr[-1],
+        "equal_cagr": _cagr(eqs[-1]), "risk_cagr": _cagr(eqr[-1]),
+        "equal_dd": worst_eq, "risk_dd": worst_rk,
+        "equal_pnl": eqs[-1] - start_eq, "risk_pnl": eqr[-1] - start_eq,
+        "slots": slots, "risk_pct": risk_pct, "start": start_eq,
+        "years": years,
+    }
+
+
+def _streaks(closed: list["PullbackTrade"]) -> tuple[int, int]:
+    """(best win streak, worst loss streak)."""
+    bw = bl = cw = cl = 0
+    for t in sorted(closed, key=lambda x: x.exit_session or ""):
+        if float(t.net_pct or 0.0) > 0:
+            cw += 1
+            cl = 0
+            bw = max(bw, cw)
+        else:
+            cl += 1
+            cw = 0
+            bl = max(bl, cl)
+    return bw, bl
+
+
+def _risk_stats(nets: list[float]) -> dict[str, float]:
+    if len(nets) < 2:
+        return {"tstat": 0.0, "skew": 0.0, "kurt": 0.0, "sharpe": 0.0, "sortino": 0.0}
+    mu = statistics.fmean(nets)
+    sd = statistics.stdev(nets)
+    if sd <= 0:
+        return {"tstat": 0.0, "skew": 0.0, "kurt": 0.0, "sharpe": 0.0, "sortino": 0.0}
+    n = len(nets)
+    skew = sum(((x - mu) / sd) ** 3 for x in nets) / n
+    kurt = sum(((x - mu) / sd) ** 4 for x in nets) / n - 3.0
+    downside = [min(0.0, x - mu) for x in nets]
+    dsd = math.sqrt(sum(d * d for d in downside) / n)
+    return {
+        "tstat": mu / (sd / math.sqrt(n)),
+        "skew": skew, "kurt": kurt,
+        "sharpe": mu / sd * math.sqrt(252.0 / max(1.0, 16.0)),
+        "sortino": mu / dsd * math.sqrt(252.0 / max(1.0, 16.0)) if dsd > 0 else 0.0,
+    }
+
+
+def build_study(loaded, feats_map, base_params: "PullbackParams",
+                base_trades: list["PullbackTrade"], capital: float = DEFAULT_CAPITAL,
+                verbose: bool = True) -> dict[str, Any]:
+    """Run the full optimization study on a single (already loaded) universe."""
+    say = print if verbose else (lambda *a, **k: None)
+    base = _clone(base_params)
+    v1 = PullbackParams.from_preset("v1")
+    v1.round_trip_cost_pct = base.round_trip_cost_pct
+
+    # ---- 2.0 Waterfall: V1 baseline -> V2, one filter at a time --------------
+    steps: list[tuple[str, "PullbackParams", list["PullbackTrade"]]] = []
+
+    def step(label: str, p: "PullbackParams") -> "PullbackParams":
+        trs = _run_variant(loaded, feats_map, p, capital)
+        steps.append((label, p, trs))
+        return p
+
+    s0 = _clone(v1, entry_bars=(2, 3, 4), require_rally_by_entry=False,
+                min_turn_clv=0.0, min_turn_vol_ratio=0.0, min_atr_pct=0.0, max_atr_pct=100.0,
+                stop_mode="atr", stop_atr_mult=2.0, target_mode="rr", target_rr=3.0,
+                scale_out_weight=0.0, close_below_pb_low_exit=False, stall_bars=0,
+                time_stop_sessions=90, max_risk_pct=15.0)
+    step("S0†. V1 Baseline (k=2..4, 2ATR SL, 3R TP)", s0)
+
+    s1 = _clone(s0, entry_bars=(2, 3))
+    step("S1†. Drop dead candles +4,+5 -> k in (2,3)", s1)
+
+    s2 = _clone(s1, min_turn_clv=0.60, min_atr_pct=2.3, max_atr_pct=5.5)
+    step("S2†. + CLV>=0.60 and Goldilocks ATR% [2.3,5.5]", s2)
+
+    s3 = _clone(s2, min_turn_vol_ratio=0.85)
+    step("S3†. + Turn-candle volume expansion (>=0.85x PB)", s3)
+
+    s4 = _clone(s3, require_rally_by_entry=True)
+    step("S4. + Phase-4a rally confirmed BY entry bar", s4)
+
+    s5 = _clone(s4, stop_mode="tight_struct", stop_atr_mult=1.75, pb_low_atr_buffer=0.35,
+                max_risk_pct=6.5, close_below_pb_low_exit=True, stall_bars=12, stall_min_r=0.80,
+                max_pullback_atr=1.8, max_pb_vol_ratio=0.85, max_undercut_anchor_pct=4.0)
+    step("S5. + Smart small-loss SL (TightStruct + Close<PB + 12d stall)", s5)
+
+    s6a = _clone(s5, target_mode="chandelier", chandelier_atr_mult=3.6, trail_activate_r=2.0,
+                 scale_out_weight=0.0, time_stop_sessions=120)
+    step("S6a. Single-lot uncapped Chandelier 3.6xATR runner", s6a)
+
+    s6b = _clone(s6a, chandelier_atr_mult=3.8, scale_out_weight=0.35, scale_out_r=1.40,
+                 post_scale_stop_r=-0.50)
+    step("S6b. V2 Precision (35% @ +1.40R + 65% Chand 3.8x)", s6b)
+
+    waterfall = [_row_from_trades(lbl, trs) for lbl, _p, trs in steps]
+
+    # ---- 2.1 Entry x Stop x Conviction ablation -----------------------------
+    abl_cfgs: list[tuple[str, "PullbackParams"]] = [
+        ("1. Blind Dip Close (k=2,3) | SL=PB_Low | 3R",
+         _clone(v1, entry_mode="dip", stop_mode="pb_low", target_mode="rr", target_rr=3.0)),
+        ("2. Intraday PrevHigh Break (k=2,3) | SL=PB_Low-0.5ATR | 3R",
+         _clone(v1, entry_mode="high_break", stop_mode="pb_low_atr", target_mode="rr", target_rr=3.0)),
+        ("3. Turn Candle (k=2,3) | SL=PB_Low-0.5ATR | 3R",
+         _clone(v1, stop_mode="pb_low_atr", target_mode="rr", target_rr=3.0)),
+        ("4. Turn Candle (k=2,3) | SL=Entry-2.0xATR | 3R [V1 Base]",
+         _clone(v1, stop_mode="atr", stop_atr_mult=2.0, target_mode="rr", target_rr=3.0)),
+        ("5. Turn + ATR band | SL=Entry-2ATR | 3R",
+         _clone(v1, stop_mode="atr", stop_atr_mult=2.0, target_mode="rr", target_rr=3.0,
+                min_atr_pct=2.3, max_atr_pct=5.5)),
+        ("6. Turn + ATR + TurnVol>=0.85x | 3R",
+         _clone(v1, stop_mode="atr", stop_atr_mult=2.0, target_mode="rr", target_rr=3.0,
+                min_atr_pct=2.3, max_atr_pct=5.5, min_turn_vol_ratio=0.85)),
+        ("7. V2 Single-Lot (4 filters + TightSL + Chand 3.6xATR)",
+         _clone(s6a)),
+        ("8. V2 Precision (4 filters + TightSL + 35%@1.4R + Chand 3.8x)",
+         _clone(s6b)),
+    ]
+    ablation = [_row_from_trades(lbl, _run_variant(loaded, feats_map, p, capital)) for lbl, p in abl_cfgs]
+
+    # ---- 2.2 Take-profit / runner sweep ------------------------------------
+    tp_rows: list[dict[str, Any]] = []
+    for rr in (1.5, 2.0, 3.0, 4.0, 5.0):
+        p = _clone(s5, target_mode="rr", target_rr=rr, scale_out_weight=0.0)
+        tp_rows.append(_row_from_trades(f"TP = {rr:.1f}R (single-lot fixed)", _run_variant(loaded, feats_map, p, capital)))
+    for mult in (3.2, 3.6, 3.8, 4.2):
+        p = _clone(s5, target_mode="chandelier", chandelier_atr_mult=mult, scale_out_weight=0.0,
+                   trail_activate_r=2.0, time_stop_sessions=120)
+        tp_rows.append(_row_from_trades(f"TP = Chandelier {mult:.1f}x ATR (1-lot)", _run_variant(loaded, feats_map, p, capital)))
+    p = _clone(s5, target_mode="trail_ema30", trail_activate_r=2.0, scale_out_weight=0.0)
+    tp_rows.append(_row_from_trades("TP = EMA30 close trail after +2R", _run_variant(loaded, feats_map, p, capital)))
+    p = _clone(s5, target_mode="none", scale_out_weight=0.0, time_stop_sessions=120)
+    tp_rows.append(_row_from_trades("TP = None (time-stop hold)", _run_variant(loaded, feats_map, p, capital)))
+    for w, r, mult in ((0.35, 1.40, 3.4), (0.35, 1.40, 3.8), (0.30, 1.50, 3.8), (0.50, 1.20, 3.8)):
+        p = _clone(s5, target_mode="chandelier", chandelier_atr_mult=mult, scale_out_weight=w,
+                   scale_out_r=r, post_scale_stop_r=-0.50, trail_activate_r=2.0, time_stop_sessions=120)
+        tp_rows.append(_row_from_trades(f"TP = {int(w*100)}% @ {r:.2f}R + {int((1-w)*100)}% Chand {mult:.1f}x",
+                                        _run_variant(loaded, feats_map, p, capital)))
+
+    # ---- 2.3 Stop-loss sweep ------------------------------------------------
+    sl_rows: list[dict[str, Any]] = []
+    for mult in (1.25, 1.5, 1.75, 2.0, 2.5):
+        p = _clone(s6b, stop_mode="atr", stop_atr_mult=mult, max_risk_pct=50.0)
+        sl_rows.append(_row_from_trades(f"SL = Entry - {mult:.2f}x ATR14", _run_variant(loaded, feats_map, p, capital)))
+    for lbl, mode, buf in (("SL = Pullback Low", "pb_low", 0.0),
+                           ("SL = Pullback Low - 0.35x ATR", "pb_low_atr", 0.35)):
+        p = _clone(s6b, stop_mode=mode, pb_low_atr_buffer=buf, max_risk_pct=50.0)
+        sl_rows.append(_row_from_trades(lbl, _run_variant(loaded, feats_map, p, capital)))
+    p = _clone(s6b, stop_mode="brk_low", max_risk_pct=50.0)
+    sl_rows.append(_row_from_trades("SL = Breakout candle low", _run_variant(loaded, feats_map, p, capital)))
+    p = _clone(s6b, stop_mode="tight_struct", stop_atr_mult=1.75, max_risk_pct=50.0,
+               close_below_pb_low_exit=False, stall_bars=0)
+    sl_rows.append(_row_from_trades("SL = TightStruct only (no PB-close / stall)", _run_variant(loaded, feats_map, p, capital)))
+    sl_rows.append(_row_from_trades("SL = TightStruct + Close<PB + 12d stall [V2]", base_trades))
+
+    # ---- 2.4 Runner protection (breakeven choke) ---------------------------
+    run_rows: list[dict[str, Any]] = []
+    for be in (0.0, 1.0, 1.5, 2.0):
+        p = _clone(s6a, breakeven_at_r=be, scale_out_weight=0.0)
+        lbl = "1-lot: no breakeven (full structural room)" if be == 0.0 else f"1-lot: SL -> entry at +{be:.1f}R"
+        run_rows.append(_row_from_trades(lbl, _run_variant(loaded, feats_map, p, capital)))
+    for post in (0.0, -0.50):
+        p = _clone(s6b, post_scale_stop_r=post)
+        lbl = "2-tranche: runner SL -> 0.0R breakeven" if post == 0.0 else "2-tranche: runner SL -> -0.50R [V2]"
+        run_rows.append(_row_from_trades(lbl, _run_variant(loaded, feats_map, p, capital)))
+
+    # ---- 3.x Feature slices (on the larger V1-base sample) -----------------
+    # Slicing the 32-trade V2 set into four buckets is noise; the k=(2,3) V1
+    # base (S1) keeps the same entry geometry without the conviction filters,
+    # so feature efficacy can be read off a wider sample.
+    v1_causal = _run_variant(loaded, feats_map, _clone(v1), capital)
+    slice_set = [t for t in v1_causal if t.status == "closed" and t.net_pct is not None]
+
+    def _spec(attr: str, spec: list[tuple[str, float, float]]) -> list[dict[str, Any]]:
+        rows: list[dict[str, Any]] = []
+        for label, lo, hi in spec:
+            sub = []
+            for t in slice_set:
+                v = getattr(t, attr, None)
+                if v is None:
+                    continue
+                if lo <= float(v) < hi:
+                    sub.append(t)
+            if sub:
+                rows.append(_row_from_trades(label, sub))
+        return rows
+
+    slices: dict[str, list[dict[str, Any]]] = {}
+    slices["3.1 By pullback candle"] = [
+        _row_from_trades(f"Candle +{k}", [t for t in slice_set if t.candle_num == k])
+        for k in sorted({t.candle_num for t in slice_set})
+    ]
+    slices["3.2 By turn-candle CLV"] = _spec("turn_clv", [
+        ("CLV < 0.70", 0.0, 0.70), ("CLV 0.70–0.80", 0.70, 0.80),
+        ("CLV 0.80–0.90", 0.80, 0.90), ("CLV ≥ 0.90", 0.90, 1.01)])
+    slices["3.3 By pullback depth (ATR14)"] = _spec("pb_depth_atr", [
+        ("Depth ≤ 0.8 ATR", 0.0, 0.8), ("Depth 0.8–1.2 ATR", 0.8, 1.2),
+        ("Depth 1.2–1.6 ATR", 1.2, 1.6), ("Depth > 1.6 ATR", 1.6, 1e9)])
+    slices["3.4 By pullback volume dry-up"] = _spec("pb_vol_ratio", [
+        ("PB vol < 0.30x breakout", 0.0, 0.30), ("PB vol 0.30–0.55x", 0.30, 0.55),
+        ("PB vol 0.55–0.85x", 0.55, 0.85), ("PB vol ≥ 0.85x", 0.85, 1e9)])
+    slices["3.5 By turn volume re-expansion"] = _spec("turn_vol_ratio", [
+        ("Turn vol < 1.0x PB avg", 0.0, 1.0), ("Turn vol 1.0–1.5x", 1.0, 1.5),
+        ("Turn vol 1.5–3.0x", 1.5, 3.0), ("Turn vol ≥ 3.0x", 3.0, 1e9)])
+    slices["3.6 By breakout RVOL"] = _spec("brk_rvol", [
+        ("RVOL 1.5–2.0x", 1.5, 2.0), ("RVOL 2.0–3.0x", 2.0, 3.0),
+        ("RVOL 3.0–5.0x", 3.0, 5.0), ("RVOL ≥ 5.0x", 5.0, 1e9)])
+    slices["3.7 By ATR% at breakout"] = _spec("atr_pct", [
+        ("ATR% < 2.3%", 0.0, 2.3), ("ATR% 2.3–3.0%", 2.3, 3.0),
+        ("ATR% 3.0–4.0%", 3.0, 4.0), ("ATR% 4.0–5.5%", 4.0, 5.5), ("ATR% ≥ 5.5%", 5.5, 1e9)])
+    slices["3.8 By anchor undercut"] = _spec("vs_anchor_low_pct", [
+        ("Undercut ≤ -4%", -1e9, -4.0), ("Undercut -4% to -2%", -4.0, -2.0),
+        ("Undercut -2% to 0%", -2.0, 0.0), ("At/above anchor (≥0%)", 0.0, 1e9)])
+    slices["3.9 By anchor age"] = _spec("days_since", [
+        ("Anchor 90–110d", 90, 111), ("Anchor 111–130d", 111, 131),
+        ("Anchor 131–150d", 131, 151), ("Anchor 151–180d", 151, 181)])
+    slices["3.10 By breakout day return"] = _spec("brk_day_ret", [
+        ("Breakout day < 0%", -1e9, 0.0), ("Breakout day 0–2%", 0.0, 2.0),
+        ("Breakout day 2–5%", 2.0, 5.0), ("Breakout day ≥ 5%", 5.0, 1e9)])
+
+    # ---- 3.x Threshold sweeps (re-run) ------------------------------------
+    thresholds: dict[str, list[dict[str, Any]]] = {}
+    clv_rows = [("Threshold: min CLV >= 0.60 [V2]", base_trades)]
+    for v in (0.70, 0.75, 0.80, 0.85):
+        clv_rows.append((f"Threshold: min CLV >= {v:.2f}",
+                         _run_variant(loaded, feats_map, _clone(s6b, min_turn_clv=v), capital)))
+    thresholds["3.11 Threshold sweep — turn CLV"] = [_row_from_trades(l, t) for l, t in clv_rows]
+
+    depth_rows = []
+    for v in (1.2, 1.5, 1.8, 2.2):
+        depth_rows.append((f"Max pullback depth <= {v:.1f}x ATR",
+                           _run_variant(loaded, feats_map, _clone(s6b, max_pullback_atr=v), capital)))
+    thresholds["3.12 Threshold sweep — pullback depth"] = [_row_from_trades(l, t) for l, t in depth_rows]
+
+    tv_rows = [("Turn vol >= 0.85x PB vol [V2]", base_trades)]
+    for v in (0.60, 0.70, 1.00, 1.25):
+        tv_rows.append((f"Turn vol >= {v:.2f}x PB vol",
+                        _run_variant(loaded, feats_map, _clone(s6b, min_turn_vol_ratio=v), capital)))
+    thresholds["3.13 Threshold sweep — turn volume"] = [_row_from_trades(l, t) for l, t in tv_rows]
+
+    pv_rows = []
+    for v in (0.55, 0.70, 0.85, 1.00):
+        pv_rows.append((f"PB vol <= {v:.2f}x breakout vol",
+                        _run_variant(loaded, feats_map, _clone(s6b, max_pb_vol_ratio=v), capital)))
+    thresholds["3.14 Threshold sweep — pullback volume"] = [_row_from_trades(l, t) for l, t in pv_rows]
+
+    rv_rows = []
+    for v in (1.5, 2.0, 3.0, 4.0):
+        rv_rows.append((f"Breakout RVOL >= {v:.1f}x",
+                        _run_variant(loaded, feats_map, _clone(s6b, vol_break=v), capital)))
+    thresholds["3.15 Threshold sweep — breakout RVOL"] = [_row_from_trades(l, t) for l, t in rv_rows]
+
+    atr_rows = []
+    for lo, hi in ((0.0, 100.0), (2.0, 6.0), (2.3, 4.0), (3.0, 5.5), (2.3, 5.5)):
+        atr_rows.append((f"ATR% band [{lo:.1f}, {hi:.1f}]",
+                         _run_variant(loaded, feats_map, _clone(s6b, min_atr_pct=lo, max_atr_pct=hi), capital)))
+    thresholds["3.16 Threshold sweep — volatility band"] = [_row_from_trades(l, t) for l, t in atr_rows]
+
+    uc_rows = []
+    for v in (0.0, 2.0, 4.0, 6.0):
+        uc_rows.append((f"Undercut anchor <= {v:.0f}%",
+                        _run_variant(loaded, feats_map, _clone(s6b, max_undercut_anchor_pct=v), capital)))
+    thresholds["3.17 Threshold sweep — anchor undercut"] = [_row_from_trades(l, t) for l, t in uc_rows]
+
+    # ---- 4.x Temporal stability -------------------------------------------
+    closed = [t for t in base_trades if t.status == "closed" and t.net_pct is not None]
+    years = sorted({int(t.entry_session[:4]) for t in closed})
+    temporal: dict[str, list[dict[str, Any]]] = {
+        "4.1 Year": [_row_from_trades(f"Year {y}", [t for t in closed if int(t.entry_session[:4]) == y]) for y in years],
+    }
+    temporal["4.2 Sample"] = [
+        _row_from_trades("In-Sample (2021-2023)", [t for t in closed if int(t.entry_session[:4]) <= 2023]),
+        _row_from_trades("Out-of-Sample (2024+)", [t for t in closed if int(t.entry_session[:4]) >= 2024]),
+    ]
+    reasons = sorted({t.exit_reason or "unknown" for t in closed})
+    temporal["4.3 Exit reason"] = [
+        _row_from_trades(f"Exit: {r}", [t for t in closed if (t.exit_reason or "unknown") == r]) for r in reasons
+    ]
+    hold_edges = [(1, 5), (6, 15), (16, 30), (31, 60), (61, 10_000)]
+    temporal["4.4 Holding period"] = [
+        _row_from_trades(f"Hold {lo}-{hi if hi < 10_000 else '+'} sessions",
+                         [t for t in closed if lo <= t.sessions_held <= hi])
+        for lo, hi in hold_edges
+        if any(lo <= t.sessions_held <= hi for t in closed)
+    ]
+
+    # ---- 4.3 Forward horizons & excursions --------------------------------
+    horizons: list[dict[str, Any]] = []
+    for hz in HORIZONS:
+        vals = [t.fwd[hz] for t in base_trades if hz in t.fwd]
+        if vals:
+            s = sorted(vals)
+            horizons.append({
+                "label": f"+{hz} trading days", "n": len(s), "win_rate": sum(1 for v in s if v > 0) / len(s) * 100.0,
+                "mean": statistics.fmean(s), "median": statistics.median(s),
+                "p25": s[int(0.25 * (len(s) - 1))], "p75": s[int(0.75 * (len(s) - 1))],
+                "best": s[-1], "worst": s[0],
+            })
+
+    def _pctl(vals: list[float], q: float) -> float:
+        if not vals:
+            return 0.0
+        s = sorted(vals)
+        return s[min(len(s) - 1, max(0, int(round(q * (len(s) - 1)))))]
+
+    winners = [t for t in closed if float(t.net_pct or 0) > 0]
+    losers = [t for t in closed if float(t.net_pct or 0) <= 0]
+    excursions: list[dict[str, Any]] = []
+    for name, cohort, attr in (
+        ("MFE % (peak upside)", "All closed", [t.mfe_pct for t in closed]),
+        ("MFE % (peak upside)", "Winners only", [t.mfe_pct for t in winners]),
+        ("MFE % (peak upside)", "Losers only", [t.mfe_pct for t in losers]),
+        ("MAE % (max heat)", "All closed", [t.mae_pct for t in closed]),
+        ("MAE % (max heat)", "Winners only", [t.mae_pct for t in winners]),
+        ("MAE % (max heat)", "Losers only", [t.mae_pct for t in losers]),
+        ("MFE in R", "All closed", [t.mfe_r for t in closed]),
+        ("MFE in R", "Winners only", [t.mfe_r for t in winners]),
+        ("MAE in R", "All closed", [t.mae_r for t in closed]),
+        ("MAE in R", "Losers only", [t.mae_r for t in losers]),
+    ):
+        if not attr:
+            continue
+        excursions.append({
+            "label": name, "cohort": cohort, "n": len(attr),
+            "p10": _pctl(attr, 0.10), "p25": _pctl(attr, 0.25), "median": statistics.median(attr),
+            "mean": statistics.fmean(attr), "p75": _pctl(attr, 0.75), "p90": _pctl(attr, 0.90),
+        })
+
+    # ---- 5.x Per-symbol summary -------------------------------------------
+    by_sym: dict[str, list["PullbackTrade"]] = {}
+    for t in closed:
+        by_sym.setdefault(t.symbol, []).append(t)
+    symbols: list[dict[str, Any]] = []
+    for sym, ts in by_sym.items():
+        nets = [float(t.net_pct) for t in ts]
+        symbols.append({
+            "symbol": sym, "n": len(ts), "wins": sum(1 for v in nets if v > 0),
+            "win_rate": sum(1 for v in nets if v > 0) / len(nets) * 100.0,
+            "avg_net": statistics.fmean(nets),
+            "avg_r": statistics.fmean(float(t.r_multiple or 0.0) for t in ts),
+            "pnl": sum(capital * v / 100.0 for v in nets),
+            "first": min(t.entry_session for t in ts), "last": max(t.entry_session for t in ts),
+        })
+    symbols.sort(key=lambda r: -r["pnl"])
+
+    # ---- KPI block ---------------------------------------------------------
+    kpi = dict(_row_from_trades("V2", base_trades))
+    kpi.update(_risk_stats([float(t.net_pct) for t in closed]))
+    kpi["streaks"] = _streaks(closed)
+    kpi["pf_payoff"] = kpi.get("payoff", 0.0)
+    kpi["total_pnl"] = sum(capital * float(t.net_pct) / 100.0 for t in closed)
+    kpi["avg_pnl"] = kpi["total_pnl"] / len(closed) if closed else 0.0
+    kpi["portfolio"] = portfolio_curves(base_trades, capital)
+    kpi["worst_net"] = min((float(t.net_pct) for t in closed), default=0.0)
+    kpi["best_net"] = max((float(t.net_pct) for t in closed), default=0.0)
+    kpi["avg_risk_pct"] = statistics.fmean(t.risk_pct for t in closed) if closed else 0.0
+    kpi["loss_gt5_pct"] = (sum(1 for t in closed if float(t.net_pct) <= -5.0) / len(closed) * 100.0) if closed else 0.0
+    kpi["median_hold"] = statistics.median(t.sessions_held for t in closed) if closed else 0
+
+    say(f"  study: {len(waterfall)} waterfall + {len(ablation)} ablation + "
+        f"{len(tp_rows)} TP + {len(sl_rows)} SL + {len(run_rows)} runner + "
+        f"{sum(len(v) for v in thresholds.values())} threshold sweeps")
+
+    return {
+        "kpi": kpi,
+        "waterfall": waterfall,
+        "ablation": ablation,
+        "tp_sweep": tp_rows,
+        "sl_sweep": sl_rows,
+        "runner_sweep": run_rows,
+        "slices": slices,
+        "thresholds": thresholds,
+        "temporal": temporal,
+        "horizons": horizons,
+        "excursions": excursions,
+        "symbols": symbols,
+    }
+
+# --------------------------------------------------------------------------- #
 #  CLI
 # --------------------------------------------------------------------------- #
 def main(argv: list[str] | None = None) -> int:
@@ -1163,6 +1654,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--csv-out", type=str, default="")
     ap.add_argument("--pdf-out", type=str, default="")
     ap.add_argument("--compare-matrix", action="store_true")
+    ap.add_argument("--full-study", action="store_true",
+                    help="Run the full optimization study (waterfall, TP/SL/runner sweeps, "
+                         "threshold sweeps, slices, portfolio curves) and render it in the PDF")
     ap.add_argument("--explain", type=str, default="")
     ap.add_argument("--show-trades", type=int, default=20)
     ap.add_argument("--no-pdf", action="store_true")
@@ -1224,14 +1718,31 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print(f"Explain: {args.explain} not in loaded set")
 
-    grids: dict[str, list[dict[str, Any]]] = {}
-    if args.compare_matrix and loaded:
-        rows = run_comparison_matrix(loaded, params)
-        grids["ablation"] = rows
+    grids: dict[str, Any] = {}
+    study: dict[str, Any] = {}
+    if args.full_study and loaded and all_trades:
+        print("\nRunning full optimization study (waterfall, sweeps, slices) ...")
+        feats_map = {sym: causal_daily_features(df) for sym, df, _ in loaded}
+        study = build_study(loaded, feats_map, params, all_trades, capital=args.capital)
+        grids = {"ablation": study.get("ablation", []),
+                 "waterfall": study.get("waterfall", [])}
+        kpi = study.get("kpi", {})
+        pf = kpi.get("portfolio", {})
+        if kpi.get("n_closed"):
+            print(f"  V2: n={kpi['n_closed']} win={kpi['win_rate']:.1f}% exp={kpi['expectancy_net']:+.2f}% "
+                  f"({kpi['expectancy_r']:+.2f}R) PF={kpi['profit_factor']:.2f} "
+                  f"1R={kpi['avg_risk_pct']:.2f}% t={kpi.get('tstat', 0):.2f}")
+            print(f"  Equal-slot (5x1L): Rs {pf.get('equal_final', 0):,.0f} "
+                  f"(CAGR {pf.get('equal_cagr', 0):+.1f}%, DD {pf.get('equal_dd', 0):.1f}%) | "
+                  f"Risk-sized 1.25%R: Rs {pf.get('risk_final', 0):,.0f} "
+                  f"(CAGR {pf.get('risk_cagr', 0):+.1f}%, DD {pf.get('risk_dd', 0):.1f}%)")
+    elif args.compare_matrix and loaded:
+        grids["ablation"] = run_comparison_matrix(loaded, params)
 
     summary_meta = {"n_symbols": len(loaded), "n_events": len(all_events)}
     if args.csv_out and all_trades:
-        out_path = export_trades_csv(all_trades, Path(args.csv_out), asdict(params), summary_meta, grids)
+        out_path = export_trades_csv(all_trades, Path(args.csv_out), asdict(params), summary_meta,
+                                     grids, study=study)
         print(f"Wrote {len(all_trades)} trades -> {out_path}")
     elif args.csv_out:
         print("No trades to write (empty CSV not created)")
@@ -1241,7 +1752,7 @@ def main(argv: list[str] | None = None) -> int:
         pdf_path = build_pullback_pdf(
             trades_to_dataframe(all_trades), args.pdf_out,
             params_meta=asdict(params), summary_meta=summary_meta,
-            optimization_grids=grids, capital=args.capital,
+            optimization_grids=grids, capital=args.capital, study=study,
         )
         print(f"Generated PDF report -> {pdf_path}")
 
