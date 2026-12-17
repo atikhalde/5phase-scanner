@@ -144,6 +144,48 @@ def test_v2_buffered_differs_from_v2_only_by_the_structural_tolerance():
     assert a == b, "v2_buffered must not change any other V2 rule"
 
 
+def _no_rally_fixture():
+    """Turn fixture whose entry bar never trades above breakout_high * 1.01."""
+    df = _make_daily(300)
+    i = len(df) - 8
+    df.loc[i, "Close"] = 137.0
+    df.loc[i, "High"] = 137.0   # 137.00 < 136.00 * 1.01 -> no Phase-4a rally
+    return df
+
+
+def test_v2_exact_is_weekly_v2_verbatim_and_only_drops_the_rally_rule():
+    from dataclasses import asdict
+
+    v2 = PullbackParams.from_preset("v2")
+    ve = PullbackParams.from_preset("v2_exact")
+    a, b = asdict(ve), asdict(v2)
+    diff = {k for k in b if a[k] != b[k]}
+    assert diff == {"preset_name", "require_rally"}, (
+        f"v2_exact must differ from v2 only by the rally rule, got {sorted(diff)}")
+    assert ve.require_rally is False
+    # Sanity: the parts of weekly V2 that must survive untouched.
+    assert (ve.entry_bars, ve.max_pullback_atr, ve.max_pb_vol_ratio) == ((2, 3), 1.8, 0.85)
+    assert (ve.stop_mode, ve.stop_atr_mult, ve.pb_low_atr_buffer) == ("tight_struct", 1.75, 0.35)
+    assert (ve.scale_out_weight, ve.scale_out_r, ve.post_scale_stop_r) == (0.35, 1.40, -0.50)
+    assert (ve.chandelier_atr_mult, ve.time_stop_sessions) == (3.8, 120)
+
+
+def test_v2_exact_admits_a_setup_the_hybrid_rejects_for_missing_rally():
+    df = _no_rally_fixture()
+    evs = enumerate_5phase_breakouts("TEST", df, None, 8, 1.5)
+    assert len(evs) == 1
+    feats = causal_daily_features(df.sort_values("Date").reset_index(drop=True))
+
+    def _loose(p):
+        p.min_atr_pct, p.max_atr_pct, p.min_turn_vol_ratio = 0.0, 100.0, 0.0
+        return p
+
+    assert evaluate_pullback_event(evs[0], feats, _loose(PullbackParams.from_preset("v2"))) is None
+    trade = evaluate_pullback_event(evs[0], feats, _loose(PullbackParams.from_preset("v2_exact")))
+    assert trade is not None and trade.candle_num == 2
+    assert trade.rally_confirmed == "n/a"
+
+
 def test_compute_stop_modes():
     p = PullbackParams.from_preset("v2")
     assert compute_stop(p, 100.0, 95.0, 90.0, 2.0) < 100.0
@@ -385,4 +427,5 @@ def test_research_workflow_exposes_buffered_preset_but_defaults_to_v2():
     assert "workflow_dispatch" in wf
     assert 'default: "v2"' in wf, "the buffered variant must never become the default"
     assert "- v2_buffered" in wf, "manual workflow should expose the additive buffered preset"
+    assert "- v2_exact" in wf, "manual workflow should expose the exact weekly-V2 parity preset"
     assert "--full-study" in wf, "manual workflow keeps the full study enabled"

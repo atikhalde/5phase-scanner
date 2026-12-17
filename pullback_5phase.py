@@ -10,7 +10,9 @@ Stage-1 anchor is THIS repo's 5-phase breakout (scanner.py), NOT weekly's 26W:
   Phase4a (rally, hybrid addition): rally_high in [i+1 .. entry_bar] must
           exceed breakout_high * 1.01 by the ENTRY bar (zero hindsight).
           Full 7-day window is used only when require_rally_by_entry=False
-          (research mode, disclosed look-ahead).
+          (research mode, disclosed look-ahead). Set require_rally=False to
+          drop the rule entirely -- that is `--preset v2_exact`, where every
+          pullback/exit rule is weekly V2 verbatim and only the anchor differs.
 
 Stage-2 pullback is ported from atikhalde/weekly pullback_backtest.py (V2):
   After the Phase-3 breakout bar (T+0, peak), 1-2 dry pullback candles,
@@ -61,7 +63,7 @@ ROOT = Path(__file__).resolve().parent
 log = logging.getLogger("pullback_5phase")
 
 HORIZONS = (1, 3, 5, 10, 20)
-PRESET_CHOICES = ("v2", "v2_buffered", "v2_single", "v2_norally", "v1")
+PRESET_CHOICES = ("v2", "v2_exact", "v2_buffered", "v2_single", "v2_norally", "v1")
 DEFAULT_CAPITAL = 100000.0
 
 
@@ -81,6 +83,7 @@ class PullbackParams:
     vol_break: float = 1.5
     rally_mult: float = 1.01                # rally_high > breakout_high * mult
     rally_window_bars: int = 7              # Phase4a full window
+    require_rally: bool = True              # False: no Phase-4a rally rule at all (weekly V2 parity)
     require_rally_by_entry: bool = True     # True: rally by entry bar (live-honest)
                                             # False: rally within full 7d (research)
 
@@ -154,7 +157,7 @@ class PullbackParams:
                 scale_out_weight=0.0,
                 time_stop_sessions=90,
             )
-        if p in ("v2", "v2_buffered", "v2_single", "v2_norally"):
+        if p in ("v2", "v2_exact", "v2_buffered", "v2_single", "v2_norally"):
             base = cls(
                 preset_name=p,
                 entry_mode="turn",
@@ -190,7 +193,14 @@ class PullbackParams:
                 time_stop_sessions=120,
                 round_trip_cost_pct=0.22,
             )
-            if p == "v2_buffered":
+            if p == "v2_exact":
+                # Pure port of the weekly V2 pullback system: every pullback and
+                # exit rule is weekly V2 verbatim; only the breakout condition is
+                # replaced by the 5-phase Phase1-3 anchor. The Phase-4a rally rule
+                # (this repo's addition, in either window form) is switched off --
+                # that is the only difference vs `v2`.
+                base.require_rally = False
+            elif p == "v2_buffered":
                 # Geometry-only experiment: identical V2 rules, plus a 0.15 ATR
                 # tolerance below the breakout-bar low (ported from the weekly repo).
                 base.breakout_low_buffer_atr = 0.15
@@ -622,14 +632,11 @@ def evaluate_pullback_event(
             note(f"  candle +{candle_num}: pending (bar not yet in data)")
             continue
 
-        # --- Phase 4a rally confirmation ---
-        if params.require_rally_by_entry:
-            rally_end = k  # inclusive: rally may print on the turn bar itself
-        else:
-            rally_end = min(i0 + params.rally_window_bars, n - 1)
+        # --- Phase 4a rally confirmation (hybrid add-on; off = weekly V2 parity) ---
+        rally_end = k if params.require_rally_by_entry else min(i0 + params.rally_window_bars, n - 1)
         rally_window = h[i0 + 1:rally_end + 1] if rally_end >= i0 + 1 else np.array([])
         rally_high = float(rally_window.max()) if len(rally_window) else 0.0
-        if rally_high < ev.brk_high * params.rally_mult:
+        if params.require_rally and rally_high < ev.brk_high * params.rally_mult:
             note(f"  candle +{candle_num} ({dates[k]}): wait — rally not yet confirmed "
                  f"(max high {rally_high:.2f} < brk {ev.brk_high:.2f} x {params.rally_mult})")
             continue
@@ -772,7 +779,8 @@ def evaluate_pullback_event(
                 atr_pct=atr_pct, capital=capital, qty=qty, invested=invested,
                 mfe_r=mfe_open / risk_pct if risk_pct > 0 else 0.0,
                 mae_r=mae_open / risk_pct if risk_pct > 0 else 0.0,
-                rally_confirmed="yes", rally_high=round(rally_high, 2), fwd=fwd,
+                rally_confirmed=("yes" if params.require_rally else "n/a"),
+                rally_high=round(rally_high, 2), fwd=fwd,
             )
 
         gross = float(walk.get("gross_pct", (walk["exit_price"] / entry_px - 1.0) * 100.0))
@@ -805,7 +813,8 @@ def evaluate_pullback_event(
             leg1_pct=walk.get("leg1_pct"),
             runner_pct=(float(walk["runner_pct"]) - params.round_trip_cost_pct)
             if walk.get("runner_pct") is not None else None,
-            rally_confirmed="yes", rally_high=round(rally_high, 2), fwd=fwd,
+            rally_confirmed=("yes" if params.require_rally else "n/a"),
+            rally_high=round(rally_high, 2), fwd=fwd,
         )
     return None
 
@@ -966,7 +975,7 @@ def print_report(params: PullbackParams, n_symbols: int, n_events: int,
     print(f"  5-PHASE BREAKOUT · 2-3 CANDLE PULLBACK BACKTEST  [Preset: {params.preset_name.upper()}]")
     print(f"{'=' * 92}")
     print(f"  Breakout: Phase1 anchor 90-180d + Dry90>={params.dry_thresh} + Vol>{params.vol_break}x + EMA50 "
-          f"| Rally x{params.rally_mult} {'by entry' if params.require_rally_by_entry else 'in 7d'}")
+          f"| Rally {('x%.2f %s' % (params.rally_mult, 'by entry' if params.require_rally_by_entry else 'in 7d')) if params.require_rally else 'off (weekly V2 parity)'}")
     print(f"  Pullback: depth<={params.max_pullback_atr}xATR, undercut_anchor>=-{params.max_undercut_anchor_pct}%, "
           f"pb_vol<={params.max_pb_vol_ratio}x, turn_vol>={params.min_turn_vol_ratio:.2f}x")
     print(f"  Conviction: CLV>={params.min_turn_clv:.2f}, ATR%=[{params.min_atr_pct:.1f},{params.max_atr_pct:.1f}], "
