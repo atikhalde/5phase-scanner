@@ -176,6 +176,68 @@ def format_watchlist(watchlist, tickers_with_trades):
     lines.append(f"\nTickers with any 2Y setup: {tickers_with_trades} | Pending: {len(pending)} | Logic: 1291 trades (ABDL fix)")
     return "\n".join(lines)
 
+def _pb_d(v):
+    return v.strftime('%Y-%m-%d') if hasattr(v, 'strftime') else str(v)[:10]
+
+
+def format_pullback_forming(trade, ticker):
+    """Intraday forming turn (pre-close, while entry still fillable)."""
+    brk = _pb_d(trade.get('breakout_session'))
+    ent = _pb_d(trade.get('entry_session'))
+    tp1 = trade.get('tp1_price')
+    tp1_s = f"{float(tp1):.2f}" if tp1 is not None else "-"
+    return (
+        f"⚡ *PULLBACK TURN FORMING* `{ticker}`\n"
+        f"📍 *5-Phase breakout +2/+3 turn forming (pre-close, fillable before 15:30)*\n"
+        f"Breakout: {brk} @ {trade.get('brk_close')} (Anchor {trade.get('anchor_high')} on {trade.get('anchor_date')}, {trade.get('days_since')}d, Dry90 {trade.get('dry90')})\n"
+        f"Turn: {ent} (candle +{trade.get('candle_num')}) @ {trade.get('entry')} | CLV {trade.get('turn_clv')} | PB_Vol {trade.get('pb_vol_ratio')}x | Turn_Vol {trade.get('turn_vol_ratio')}x\n"
+        f"Plan: SL {trade.get('stop')} (-{trade.get('risk_pct')}%) | 35% @ {tp1_s} (+1.40R) | 65% Chandelier High-3.8xATR\n"
+        f"Rally confirmed by entry | ATR% {trade.get('atr_pct')}% | Confirm at close"
+    )
+
+
+def format_pullback_confirm(trade, ticker):
+    """Postclose confirmed entry recorded in the book."""
+    ent = _pb_d(trade.get('entry_session'))
+    tp1 = trade.get('tp1_price')
+    tp1_s = f"{float(tp1):.2f}" if tp1 is not None else "-"
+    return (
+        f"✅ *PULLBACK ENTRY CONFIRMED* `{ticker}`\n"
+        f"📍 *5-Phase breakout +2/+3 turn confirmed at close*\n"
+        f"Breakout: {_pb_d(trade.get('breakout_session'))} @ {trade.get('brk_close')} (Anchor {trade.get('anchor_high')}, Dry90 {trade.get('dry90')})\n"
+        f"Entry: {ent} (candle +{trade.get('candle_num')}) @ {trade.get('entry')} | CLV {trade.get('turn_clv')}\n"
+        f"Plan: SL {trade.get('stop')} (-{trade.get('risk_pct')}%) | 35% @ {tp1_s} (+1.40R) | 65% Chandelier High-3.8xATR\n"
+        f"Qty (Rs1L): {trade.get('qty')} | Risk Rs {trade.get('risk_rs', '-')}"
+    )
+
+
+def format_pullback_exit(trade, ticker):
+    """Runner management / exit alert."""
+    reason = str(trade.get('exit_reason', ''))
+    if reason == 'tp1':
+        return (
+            f"🎯 *PULLBACK TRANCHE 1 BANKED* `{ticker}`\n"
+            f"Entry {trade.get('entry')} on {trade.get('entry_session')} | TP1 {trade.get('tp1_price')} (+1.40R)\n"
+            f"35% banked | 65% runner SL moved to {trade.get('cur_stop')} (-0.50R)"
+        )
+    if reason == 'risk_free':
+        return (
+            f"🔒 *PULLBACK RUNNER RISK-FREE* `{ticker}`\n"
+            f"Entry {trade.get('entry')} | Chandelier SL ratcheted to {trade.get('cur_stop')} (above entry)"
+        )
+    net = trade.get('net_pct')
+    net_s = f"{float(net):+.2f}%" if net is not None else "-"
+    r = trade.get('r_multiple')
+    r_s = f"{float(r):+.2f}R" if r is not None else "-"
+    emoji = "🏁" if (net is not None and float(net) > 0) else "🛑"
+    label = "WINNER CLOSED" if (net is not None and float(net) > 0) else "SMALL-LOSS EXIT"
+    return (
+        f"{emoji} *PULLBACK {label}* `{ticker}`\n"
+        f"Entry {trade.get('entry')} on {trade.get('entry_session')} | Exit {trade.get('exit_price')} on {trade.get('exit_session')} ({reason})\n"
+        f"Net {net_s} ({r_s}) in {trade.get('sessions_held')} sessions"
+    )
+
+
 def format_recent_reversals_fired(recent_list):
     if not recent_list:
         return "📈 *Recent Reversals Fired (last 30d)*: None — no reversals fired in last 30 days"

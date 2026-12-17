@@ -64,6 +64,135 @@ python full_scanner.py
 - Full NSE 2075 EQ with this logic = 1291 trades / 5Y = 21.5/month → with rally>breakout filter = 3.45/month high-quality
 - Nifty500 with same logic = ~311 trades /5Y = 5.1/month → with rally filter ~150-200 trades
 
+### 4. Pullback 2-3 Candle (5-Phase Hybrid) — Backtest + Live Alert (NEW)
+> Hybrid of this repo's 5-phase breakout + `atikhalde/weekly`'s 2–3 candle pullback turn (V2). Stage-1 is **unchanged** 5-phase Phase1–3; Stage-2 replaces Phase4b/5 shakeout-reversal with the fast +2/+3 turn entry.
+
+- **Stage-1 (anchor, `scanner.py` parity):** Phase1 anchor 90–180d + Dry90≥8 + Phase3 `Close>Anchor + Vol>1.5x + Close>EMA50`. Phase4a rally (`high > breakout_high×1.01`) must confirm **by the entry bar** (zero hindsight; `v2_norally` uses the full 7-day window for research).
+- **Stage-2 (pullback, ported from weekly V2):** 1–2 dry pullback candles, then green **turn** on candle +2/+3: `Close>Open`, `CLV≥0.60`, depth `≤1.8×ATR`, hold breakout low, undercut `≤4%` vs anchor, `PB_Vol≤0.85×Brk_Vol`, `Turn_Vol≥0.85×PB_Vol`, `ATR% 2.3–5.5%`. No 52W/breadth filters (kept 5-phase Dry90/EMA50/VolRatio instead).
+- **Exits (V2 asymmetric, gap-aware, 0.22% cost):** `TightStruct` stop `max(E−1.75×ATR, PB_Low−0.35×ATR)` ≤6.5% risk → **35% @ +1.40R** (runner to −0.50R) → **65% Chandelier `High−3.8×ATR`** after +2.0R (120d cap) + `Close<PB_Low` / 12d stall exits.
+- **Backtest:** `python pullback_5phase.py --data-dir /tmp/eod2_data/daily --preset v2 --compare-matrix --csv-out pullback_5phase_trades.csv --pdf-out pullback_5phase_report.pdf` (workflow: `pullback_5phase_backtest.yml`, manual).
+- **Live alert:** `python pullback_5phase_alert.py --mode intraday|postclose|explain|digest` (workflow: `pullback_5phase_alert.yml`, **15:16 IST forming** + **16:15 IST confirm/tracking**). Book in `pullback_5phase_state.json`; Telegram dedup via shared `alert_state.py`.
+- **Tests:** `python -m pytest test_pullback_5phase.py -q`
+
+**Measured baseline** — full NSE archive (`eod2_data`, 2,057 symbols with ≥200 bars), breakouts from 2021-01-01 to 2026-12-17, V2 preset (`--full-study`):
+
+| Metric | V2 Hybrid |
+|---|---:|
+| Resolved setups | 32 (from 4,572 breakout cycles → **0.7%**) |
+| Win rate / Break-even win% | **53.1%** / 27.2% (edge +25.9 pts) |
+| Net expectancy | **+5.45% (+1.00R)** |
+| Profit factor / Payoff | 3.03 / 2.67× |
+| Avg win / Avg loss | +15.31% / −5.73% |
+| 1R (avg risk) / worst trade | 5.27% / −6.61% |
+| IS ≤2023 / OOS ≥2024 | +10.49% / **+0.40%** |
+| Fixed PnL (Rs 1L/trade) | Rs +174,284 (avg +5,446) |
+| Equal-slot 5×1L | Rs 674,284 (CAGR +5.5%, DD −6.3%) |
+| Risk-sized 1.25%R | Rs 722,979 (CAGR +6.9%, DD −9.9%) |
+
+Waterfall from the same 4,572 cycles (each step adds one filter):
+
+| Step | n | Win% | Exp% | PF | IS / OOS |
+|---|---:|---:|---:|---:|---|
+| S0†. V1 baseline (k=2..4, 2ATR SL, 3R) | 402 | 37.1% | +3.13% | 1.55 | +4.72 / +1.31 |
+| S1†. k=(2,3) only | 359 | 38.4% | +3.83% | 1.72 | +5.72 / +1.77 |
+| S2†. + CLV≥0.60 + ATR% band | 171 | 40.4% | +4.33% | 1.91 | +6.34 / +2.29 |
+| S3†. + turn-volume expansion | 86 | 38.4% | +3.63% | 1.73 | +5.38 / +1.95 |
+| **S4. + rally confirmed BY entry** | 59 | 42.4% | +4.69% | 1.98 | +7.33 / +1.56 |
+| S5. + TightStruct/close/stall SL | 32 | 34.4% | +1.68% | 1.47 | +3.75 / -0.39 |
+| S6a. single-lot Chandelier 3.6× | 32 | 31.2% | +6.55% | 2.93 | +13.99 / -0.89 |
+| **S6b. V2 Precision** | 32 | 53.1% | +5.45% | 3.03 | +10.49 / +0.40 |
+
+† = Phase-4a rally allowed the full 7-session window (look-ahead, attribution only). From S4 on the
+rally must confirm by the entry bar, so every number is live-honest. Note S3 and S5 each lower raw
+expectancy on their own — they earn their place only in combination (S5 cuts the worst single loss from
+−16.1% to −6.6% and the average loss from −8.3% to −5.5%), which is exactly why the report shows
+every step instead of just the winner.
+
+Read this honestly: the edge is real in-sample and nearly flat out-of-sample (+0.40%), on 32 trades
+over six years. The sweeps in the PDF show the filters are individually justified, but 32 samples
+cannot prove a 12-filter recipe — treat the report as hypothesis generation, not validation.
+`v2_norally` (61 trades, +3.53%) and the V1 base (137 trades, +2.60%) bracket the estimate.
+
+### Buffered breakout-low variant (`--preset v2_buffered`) — ported, measured, **not** recommended
+
+The weekly repo merged an optional `v2_buffered` preset (PR #40) that drops the breakout-bar-low floor by
+0.15×ATR14, so a pullback may undercut the breakout candle by a little noise. That knob is ported here
+(`breakout_low_buffer_atr`, plus `--breakout-low-buffer-atr` / `--no-hold-breakout-low`), the default
+stays strict `v2`, and report section **3.18** measures it on this anchor:
+
+| Breakout-low floor | n | Win% | Exp% | PF |
+|---|---:|---:|---:|---:|
+| **breakout low (strict, V2)** | **32** | **53.1%** | **+5.45%** | **3.03** |
+| − 0.10 ATR | 34 | 50.0% | +4.75% | 2.64 |
+| − 0.15 ATR (`v2_buffered`) | 34 | 50.0% | +4.75% | 2.64 |
+| − 0.25 ATR | 37 | 48.6% | +4.43% | 2.48 |
+| − 0.40 ATR | 39 | 48.7% | +4.13% | 2.40 |
+| no floor at all | 40 | 47.5% | +3.88% | 2.29 |
+
+Every trade the buffer admits is a loser (+3 trades at 0.15 ATR: ABCAPITAL −6.26%, MAHEPC −6.40%,
+SOFTTECH −8.62%; it also widens the worst loss from −6.61% to −8.62% on the wider sample). The 26W
+anchor tolerates an undercut because the level sits far below price; a Phase-3 breakout bar does not —
+its low is already the tight-structure reference the stop is built on, so a low beneath it is a failed
+structure, not noise. Keep the strict floor.
+
+### Where the edge is (`--preset v2_edge`) — 2021-2026 rule sweep
+
+Method: 140+ variants evaluated on the cached 2,104-symbol / 4,572-cycle sample (~1.5 s per full
+variant pass), one rule moved at a time, then combinations. A change was kept **only if it improved
+the in-sample (≤2023) and the out-of-sample (≥2024) halves independently** — that is the only
+protection available against fitting 87 trades.
+
+What actually carries the edge (single-rule effects off the `v2_exact` base of 73 trades / +2.45% / PF 1.99):
+
+| Change | n | Exp% | PF | IS | OOS |
+|---|---:|---:|---:|---:|---:|
+| turn volume ≥ 1.2× pullback vol (was 0.85×) | 48 | +4.84% | 3.02 | +9.55 | +1.48 |
+| turn volume ≥ 1.5× | 34 | +6.58% | 3.72 | +13.90 | +2.05 |
+| PB-volume cap 1.0 (was 0.85) | 76 | +3.26% | 2.37 | +4.91 | +1.99 |
+| drop the close-below-PB-low exit | 73 | +3.00% | 2.27 | +5.70 | +0.89 |
+| ATR% ceiling 4.5 (was 5.5) | 66 | +2.99% | 2.26 | +5.76 | +0.82 |
+| allow ≤2 green impulse bars (was 0) | 149 | +2.30% | 1.89 | +4.18 | +0.96 |
+
+Dead weight — changing these makes **no difference at all**, so they are not filters, they are
+decoration: `stall_bars` (0/8/12/20 identical), `require_reclaim_prev_close`, `trail_activate_r`
+(1.5 = 2.0), `min_stop_atr_mult` (0.7–1.1), the PB-volume cap anywhere in 0.60–0.85, and the whole
+breakout anchor (`Dry90` 6–12 and `Vol` 1.2–2.5 all land at +4.8% to +5.6%, i.e. the 5-phase gate is
+robust rather than tuned).
+
+Clear rejects: `entry_mode=dip` (453 trades, −0.69%), CLV > 0.7 (−0.48%), ATR% band widened to
+0–100% (+1.58%), fixed-RR targets instead of the Chandelier (2–3.5R all ≈ 0.3–0.8%), time stop 60d
+(+2.85% IS but +0.03% OOS), single-lot no scale-out (+3.19% IS, +0.23% OOS).
+
+`v2_edge` is the combination of the six survivors, and it is the first configuration in this repo
+that is positive in **every** calendar year:
+
+| | n | Win% | Exp% | PF | IS | OOS | t |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `v2_exact` (weekly V2 verbatim) | 73 | 46.6% | +2.45% | 1.99 | +5.04 | +0.42 | 1.37 |
+| **`v2_edge`** | **87** | **52.9%** | **+5.23%** | **3.12** | **+6.47** | **+4.26** | **2.64** |
+| `v2` (hybrid, rally-by-entry) | 32 | 53.1% | +5.45% | 3.03 | +10.49 | +0.40 | 1.50 |
+
+Year by year (net% per trade): 2021 +6.53 (9), 2022 +1.81 (5), 2023 +7.42 (24), 2024 +4.32 (21),
+2025 +3.84 (13), 2026 +4.54 (15). Portfolio on Rs 500,000 with 5 slots: equal-slot Rs 954,729
+(CAGR +12.1%, DD −4.3%), risk-sized 1.25%R Rs 1,381,026 (CAGR +19.6%, DD −7.7%).
+
+Honest caveats, in order of importance:
+1. The configuration was chosen from ~140 variants on this data. Bootstrap 95% CI on the mean is
+   **+1.6% to +9.3%** with P(mean ≤ 0) = 0.2% — the sign is safe, the magnitude is not. Expect
+   half of the +5.23% to survive contact with new data.
+2. Allowing impulse bars widens the tail: worst trade −8.51% vs −6.61% on the strict version.
+3. t = 2.64 on 87 trades is suggestive, not proof. It is the same evidence class as the hybrid's
+   t = 1.50, just with a much better out-of-sample half.
+
+### Report contents (`pullback_5phase_pdf.py`, `--full-study`)
+1. KPI dashboard + compounded equity/underwater chart (equal-slot and risk-sized)
+2. V1→V2 waterfall, entry×stop×conviction ablation, TP/runner sweep, SL sweep, breakeven-choke sweep
+3. Entry-filter threshold sweeps (CLV, depth, PB vol, turn vol, RVOL, ATR% band, anchor undercut,
+   breakout-low floor) + feature slices
+4. Temporal stability (year, IS/OOS, exit reason, hold bucket), forward horizons, MFE/MAE quantiles
+5. Live setups at cutoff, top winners/losers, return distribution, per-symbol summary
+6. Complete trade register (execution + entry-quality parts) and point-in-time methodology/caveats
+
 ## Add-on alert: Shake-Low → Green Next Day (2026-09-25)
 
 A **purely additive** 5th alert. Every original phase, condition and alert is
@@ -124,12 +253,19 @@ scanner runs and cross-scanner suppression).
 - `scanner.py` — exact same conditions
 - `daily_scanner.py` — daily watchlist + live alerts (Nifty500)
 - `full_scanner.py` — same logic, FULL NSE EQ (~2000 symbols); standalone, reuses `scanner.py`/`daily_scanner.py`/`telegram_helper.py` without modifying them
-- `telegram_helper.py` — Telegram sender
+- `pullback_5phase.py` — 5-phase + 2–3 candle pullback backtest engine (V2 hybrid)
+- `pullback_5phase_alert.py` — live pullback scanner/alert (intraday forming + postclose confirm + runner tracking)
+- `pullback_5phase_pdf.py` — pullback backtest PDF report
+- `pullback_5phase_state.json` — live pullback book (open/closed trades; written by the alert workflow)
+- `telegram_helper.py` — Telegram sender (+ pullback formatters)
 - `alert_state.py` — once-per-session Telegram alert deduplication registry
 - `test_alert_dedup.py` — tests for duplicate-alert suppression
 - `test_shake_green_alert.py` — tests for the Shake-Low → Green Next Day add-on
+- `test_pullback_5phase.py` — tests for the 5-phase pullback hybrid
 - `backtest_5y.py` — 5Y backtest + PDF
 - `.github/workflows/daily_scanner.yml`
+- `.github/workflows/pullback_5phase_backtest.yml` — manual pullback backtest + PDF
+- `.github/workflows/pullback_5phase_alert.yml` — 15:16/16:15 IST pullback alerts
 - `workflow_templates/full_scanner.yml` — copy to `.github/workflows/` to enable the full-EQ scan (needs `workflows` permission to commit)
 - `.github/workflows/backtest_5y.yml`
 - `requirements.txt`
@@ -141,4 +277,8 @@ export TELEGRAM_BOT_TOKEN=xxx
 export TELEGRAM_CHAT_ID=yyy
 python daily_scanner.py
 python backtest_5y.py
+python -m pytest test_pullback_5phase.py -q
+python pullback_5phase.py --symbols RELIANCE,TCS --preset v2 --explain RELIANCE
+python pullback_5phase_alert.py --mode digest
+python pullback_5phase_alert.py --mode intraday --dry-run --symbols RELIANCE,TCS
 ```
