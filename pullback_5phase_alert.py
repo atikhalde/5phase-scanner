@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """
-5-Phase Breakout + 2-3 Candle Pullback Turn — Live Alert (V2 Hybrid).
+5-Phase Breakout + 2-3 Candle Pullback Turn — Live Alert (V2, default preset v2_exact).
 
-Live companion to pullback_5phase.py --preset v2. Watches fresh 5-phase
+Live companion to pullback_5phase.py --preset v2_exact (the default:
+weekly V2 pullback rules verbatim, 5-phase breakout anchor). Watches fresh 5-phase
 Phase1+2+3 breakouts (scanner.py parity) and fires when a +2/+3 turn candle
 qualifies — zero hindsight — then tracks the open book through Tranche-1
 (+1.40R), -0.50R runner protection, Chandelier 3.8xATR trailing, and
@@ -53,6 +54,7 @@ from daily_scanner import (
     ist_today,
 )
 from pullback_5phase import (
+    DEFAULT_PRESET,
     PullbackParams,
     causal_daily_features,
     enumerate_5phase_breakouts,
@@ -457,7 +459,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="5-Phase + Pullback live alert")
     ap.add_argument("--mode", type=str, default="auto", choices=["auto", "intraday", "postclose", "explain", "digest"])
     ap.add_argument("--symbols", type=str, default="", help="Comma-separated subset (default: Nifty500)")
-    ap.add_argument("--preset", type=str, default="v2")
+    ap.add_argument("--preset", type=str, default=DEFAULT_PRESET)
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--force", action="store_true", help="Run intraday even outside market hours")
     args = ap.parse_args(argv)

@@ -4,26 +4,29 @@ name: Pullback 2-3 Candle Backtest (5-Phase Hybrid, manual research)
 # + 2-3 candle pullback turn rule over NSE equity history and produces a PDF
 # report + full trade register CSV. Does NOT commit anything.
 #
-# Defaults to the V2 Hybrid preset (pullback_5phase.py --preset v2):
+# Defaults to `--preset v2_exact`: the weekly repo's V2 pullback rules verbatim
+# (no Phase-4a rally rule) with only the breakout condition swapped for this
+# repo's 5-phase anchor. `v2` (hybrid, rally-by-entry) and `v2_edge` (optimized
+# sweep winner) remain selectable.
 #   Stage-1: Phase1 anchor 90-180d + Dry90>=8 + Vol>1.5x + EMA50 (scanner.py parity)
-#   Stage-2: +2/+3 turn (CLV>=0.60, dry PB, depth<=1.8 ATR, rally-by-entry)
+#   Stage-2: +2/+3 turn (CLV>=0.60, PB vol<=0.85x, depth<=1.8 ATR, hold breakout low)
 #   Exits: TightStruct stop + 35% @1.40R + Chandelier 3.8xATR runner
 
 on:
   workflow_dispatch:
     inputs:
       preset:
-        description: "Model preset (v2 = Hybrid Precision | v2_edge = optimized 5-phase breakout sweep winner | v2_exact = weekly V2 rules verbatim, 5-phase breakout | v2_buffered = V2 + 0.15 ATR breakout-low buffer | v2_single = 1-Lot | v2_norally = research | v1 = Legacy 3R)"
+        description: "Model preset (v2_exact = DEFAULT, weekly V2 rules verbatim + 5-phase breakout | v2 = Hybrid Precision | v2_edge = optimized 5-phase breakout sweep winner | v2_exact = weekly V2 rules verbatim, 5-phase breakout | v2_buffered = V2 + 0.15 ATR breakout-low buffer | v2_single = 1-Lot | v2_norally = research | v1 = Legacy 3R)"
         type: choice
         options:
+          - v2_exact
           - v2
           - v2_edge
-          - v2_exact
           - v2_buffered
           - v2_single
           - v2_norally
           - v1
-        default: "v2"
+        default: "v2_exact"
       start:
         description: "First breakout session YYYY-MM-DD"
         type: string
@@ -83,7 +86,7 @@ jobs:
       - name: Run 5-phase pullback backtest & generate PDF
         shell: bash
         env:
-          PB_PRESET: ${{ inputs.preset || 'v2' }}
+          PB_PRESET: ${{ inputs.preset || 'v2_exact' }}
           PB_START: ${{ inputs.start || '2021-01-01' }}
           PB_END: ${{ inputs.end }}
           PB_MODE: ${{ inputs.entry_mode }}
@@ -142,7 +145,7 @@ jobs:
 
           closed = df[df["status"] == "closed"].dropna(subset=["net_pct"])
           active = df[df["status"] == "active"]
-          preset = str(p.get("preset_name", "v2")).upper()
+          preset = str(p.get("preset_name", "v2_exact")).upper()
 
           print(f"## 5-Phase Breakout (2-3 Candle Pullback) Backtest — Preset `{preset}`\n")
           if not closed.empty:
