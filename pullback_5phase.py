@@ -61,7 +61,7 @@ ROOT = Path(__file__).resolve().parent
 log = logging.getLogger("pullback_5phase")
 
 HORIZONS = (1, 3, 5, 10, 20)
-PRESET_CHOICES = ("v2", "v2_single", "v2_norally", "v1")
+PRESET_CHOICES = ("v2", "v2_buffered", "v2_single", "v2_norally", "v1")
 DEFAULT_CAPITAL = 100000.0
 
 
@@ -85,7 +85,8 @@ class PullbackParams:
                                             # False: rally within full 7d (research)
 
     # Pullback geometry & volume contraction
-    hold_breakout_low: bool = True
+    hold_breakout_low: bool = True          # enforce breakout-bar-low floor
+    breakout_low_buffer_atr: float = 0.0    # allow the pullback low this many ATR below breakout-bar low
     max_pullback_atr: float = 1.8
     max_undercut_anchor_pct: float = 4.0    # vs ANCHOR level (5-phase analogue of 26W)
     max_pb_vol_ratio: float = 0.85
@@ -153,7 +154,7 @@ class PullbackParams:
                 scale_out_weight=0.0,
                 time_stop_sessions=90,
             )
-        if p in ("v2", "v2_single", "v2_norally"):
+        if p in ("v2", "v2_buffered", "v2_single", "v2_norally"):
             base = cls(
                 preset_name=p,
                 entry_mode="turn",
@@ -189,7 +190,11 @@ class PullbackParams:
                 time_stop_sessions=120,
                 round_trip_cost_pct=0.22,
             )
-            if p == "v2_single":
+            if p == "v2_buffered":
+                # Geometry-only experiment: identical V2 rules, plus a 0.15 ATR
+                # tolerance below the breakout-bar low (ported from the weekly repo).
+                base.breakout_low_buffer_atr = 0.15
+            elif p == "v2_single":
                 base.scale_out_weight = 0.0
                 base.chandelier_atr_mult = 3.6
             return base
@@ -653,8 +658,13 @@ def evaluate_pullback_event(
         min_pb_low = float(min(l[peak_i + 1:depth_end + 1]))
         min_pb_low_full = float(min(l[peak_i + 1:k + 1])) if params.entry_mode == "high_break" else min_pb_low
 
-        if params.hold_breakout_low and min_pb_low_full < ev.brk_low:
-            note(f"  candle +{candle_num} ({dates[k]}): REJECT — low {min_pb_low_full:.2f} broke breakout low {ev.brk_low:.2f}")
+        breakout_low_floor = ev.brk_low - params.breakout_low_buffer_atr * atr_ref
+        if params.hold_breakout_low and min_pb_low_full < breakout_low_floor:
+            note(
+                f"  candle +{candle_num} ({dates[k]}): REJECT — low {min_pb_low_full:.2f} "
+                f"broke breakout-low floor {breakout_low_floor:.2f} "
+                f"(breakout low {ev.brk_low:.2f} - {params.breakout_low_buffer_atr:.2f} ATR)"
+            )
             continue
 
         vs_anchor_pct = (min_pb_low_full / ev.anchor_high - 1.0) * 100.0
@@ -1524,6 +1534,20 @@ def build_study(loaded, feats_map, base_params: "PullbackParams",
                         _run_variant(loaded, feats_map, _clone(s6b, max_undercut_anchor_pct=v), capital)))
     thresholds["3.17 Threshold sweep — anchor undercut"] = [_row_from_trades(l, t) for l, t in uc_rows]
 
+    # ---- 3.18 Breakout-low floor tolerance (parity with the weekly repo's
+    # `v2_buffered` preset). Strict V2 keeps the pullback low at/above the
+    # breakout bar's low; a buffer lets it dip below by N x ATR14.
+    bl_rows = []
+    for v in (0.0, 0.10, 0.15, 0.25, 0.40):
+        lbl = "Floor = breakout low (strict, V2)" if v == 0.0 else f"Floor = breakout low - {v:.2f} ATR"
+        bl_rows.append((lbl, _run_variant(loaded, feats_map,
+                                          _clone(s6b, breakout_low_buffer_atr=v), capital)))
+    bl_rows.append(("No breakout-low floor at all",
+                    _run_variant(loaded, feats_map,
+                                 _clone(s6b, hold_breakout_low=False), capital)))
+    thresholds["3.18 Threshold sweep — breakout-low floor tolerance"] = [
+        _row_from_trades(l, t) for l, t in bl_rows]
+
     # ---- 4.x Temporal stability -------------------------------------------
     closed = [t for t in base_trades if t.status == "closed" and t.net_pct is not None]
     years = sorted({int(t.entry_session[:4]) for t in closed})
@@ -1648,6 +1672,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--preset", type=str, default="v2", choices=list(PRESET_CHOICES))
     ap.add_argument("--entry-mode", type=str, default="preset", choices=["preset", "turn", "dip", "high_break"])
     ap.add_argument("--entry-bars", type=str, default="", help="e.g. 2,3")
+    ap.add_argument("--breakout-low-buffer-atr", type=float, default=None,
+                    help="When holding the breakout low, permit the pullback low this many ATR below it")
+    ap.add_argument("--no-hold-breakout-low", dest="hold_breakout_low", action="store_false", default=None,
+                    help="Disable the breakout-candle-low structure floor")
     ap.add_argument("--start", type=str, default="2021-01-01")
     ap.add_argument("--end", type=str, default="")
     ap.add_argument("--capital", type=float, default=DEFAULT_CAPITAL)
@@ -1668,6 +1696,10 @@ def main(argv: list[str] | None = None) -> int:
         params.entry_mode = args.entry_mode
     if args.entry_bars:
         params.entry_bars = tuple(int(x) for x in args.entry_bars.split(",") if x.strip())
+    if args.breakout_low_buffer_atr is not None:
+        params.breakout_low_buffer_atr = float(args.breakout_low_buffer_atr)
+    if args.hold_breakout_low is not None:
+        params.hold_breakout_low = bool(args.hold_breakout_low)
     start_date = date.fromisoformat(args.start) if args.start else None
 
     loaded: list[tuple[str, pd.DataFrame, list[BreakoutEvent]]] = []

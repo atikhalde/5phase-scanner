@@ -13,10 +13,11 @@ on:
   workflow_dispatch:
     inputs:
       preset:
-        description: "Model preset (v2 = Hybrid Precision | v2_single = 1-Lot | v2_norally = research | v1 = Legacy 3R)"
+        description: "Model preset (v2 = Hybrid Precision | v2_buffered = V2 + 0.15 ATR breakout-low buffer | v2_single = 1-Lot | v2_norally = research | v1 = Legacy 3R)"
         type: choice
         options:
           - v2
+          - v2_buffered
           - v2_single
           - v2_norally
           - v1

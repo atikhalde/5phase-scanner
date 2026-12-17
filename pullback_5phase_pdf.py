@@ -696,7 +696,8 @@ def build_pullback_pdf(df: pd.DataFrame, out_path: str | Path,
     story.append(Paragraph(
         "3.1–3.10 slice the <b>causal V1 base</b> sample (k=2,3 turn entries with the rally confirmed "
         "by the entry bar, before the V2 conviction filters) so each bucket rests on a wider sample; "
-        "3.11–3.17 re-run the full engine with one threshold moved at a time.", styles["Small"]))
+        "3.11–3.18 re-run the full engine with one threshold moved at a time; 3.18 is the "
+        "breakout-low floor tolerance ported from the weekly repo\u2019s <i>v2_buffered</i> preset.", styles["Small"]))
     story.append(Spacer(1, 3))
     slices = study.get("slices") or {}
     for name, rows in slices.items():

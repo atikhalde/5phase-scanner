@@ -113,10 +113,33 @@ over six years. The sweeps in the PDF show the filters are individually justifie
 cannot prove a 12-filter recipe — treat the report as hypothesis generation, not validation.
 `v2_norally` (61 trades, +3.53%) and the V1 base (137 trades, +2.60%) bracket the estimate.
 
+### Buffered breakout-low variant (`--preset v2_buffered`) — ported, measured, **not** recommended
+
+The weekly repo merged an optional `v2_buffered` preset (PR #40) that drops the breakout-bar-low floor by
+0.15×ATR14, so a pullback may undercut the breakout candle by a little noise. That knob is ported here
+(`breakout_low_buffer_atr`, plus `--breakout-low-buffer-atr` / `--no-hold-breakout-low`), the default
+stays strict `v2`, and report section **3.18** measures it on this anchor:
+
+| Breakout-low floor | n | Win% | Exp% | PF |
+|---|---:|---:|---:|---:|
+| **breakout low (strict, V2)** | **32** | **53.1%** | **+5.45%** | **3.03** |
+| − 0.10 ATR | 34 | 50.0% | +4.75% | 2.64 |
+| − 0.15 ATR (`v2_buffered`) | 34 | 50.0% | +4.75% | 2.64 |
+| − 0.25 ATR | 37 | 48.6% | +4.43% | 2.48 |
+| − 0.40 ATR | 39 | 48.7% | +4.13% | 2.40 |
+| no floor at all | 40 | 47.5% | +3.88% | 2.29 |
+
+Every trade the buffer admits is a loser (+3 trades at 0.15 ATR: ABCAPITAL −6.26%, MAHEPC −6.40%,
+SOFTTECH −8.62%; it also widens the worst loss from −6.61% to −8.62% on the wider sample). The 26W
+anchor tolerates an undercut because the level sits far below price; a Phase-3 breakout bar does not —
+its low is already the tight-structure reference the stop is built on, so a low beneath it is a failed
+structure, not noise. Keep the strict floor.
+
 ### Report contents (`pullback_5phase_pdf.py`, `--full-study`)
 1. KPI dashboard + compounded equity/underwater chart (equal-slot and risk-sized)
 2. V1→V2 waterfall, entry×stop×conviction ablation, TP/runner sweep, SL sweep, breakeven-choke sweep
-3. Entry-filter threshold sweeps (CLV, depth, PB vol, turn vol, RVOL, ATR% band, anchor undercut) + feature slices
+3. Entry-filter threshold sweeps (CLV, depth, PB vol, turn vol, RVOL, ATR% band, anchor undercut,
+   breakout-low floor) + feature slices
 4. Temporal stability (year, IS/OOS, exit reason, hold bucket), forward horizons, MFE/MAE quantiles
 5. Live setups at cutoff, top winners/losers, return distribution, per-symbol summary
 6. Complete trade register (execution + entry-quality parts) and point-in-time methodology/caveats

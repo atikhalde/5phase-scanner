@@ -5,6 +5,8 @@ entry modes, rally-by-entry filter, stop/target, gap-aware walker (incl.
 two-tranche V2), evaluate end-to-end, metrics, and alert state helpers.
 """
 
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 
@@ -96,6 +98,50 @@ def test_evaluate_turn_entry():
         assert tr.entry > tr.stop
         assert tr.risk_pct > 0
         assert tr.status in ("closed", "active")
+
+
+def _turn_fixture():
+    """_make_daily with the +2 turn candle strengthened so it trades under V2."""
+    df = _make_daily(300)
+    i = len(df) - 8
+    df.loc[i, "Close"] = 137.0   # CLV = (137-131.5)/6.5 = 0.85
+    df.loc[i, "High"] = 138.0    # still rallies > breakout high * 1.01
+    return df
+
+
+def test_breakout_low_atr_buffer_is_optional_and_defaults_to_strict_hold():
+    from dataclasses import replace
+
+    df = _turn_fixture()
+    evs = enumerate_5phase_breakouts("TEST", df, None, 8, 1.5)
+    assert len(evs) == 1
+    # Synthetic floor 0.5 above the pullback low: strict V2 must reject, and a
+    # 0.15 ATR tolerance (0.75 on this 5.0 ATR fixture) must admit it.
+    ev = replace(evs[0], brk_low=131.5)
+    feats = causal_daily_features(df.sort_values("Date").reset_index(drop=True))
+
+    def _loose(p):
+        p.min_atr_pct, p.max_atr_pct, p.min_turn_vol_ratio = 0.0, 100.0, 0.0
+        return p
+
+    base = _loose(PullbackParams.from_preset("v2"))
+    buffered = _loose(PullbackParams.from_preset("v2_buffered"))
+    assert evaluate_pullback_event(ev, feats, base) is None
+    trade = evaluate_pullback_event(ev, feats, buffered)
+    assert trade is not None and trade.candle_num == 2
+
+
+def test_v2_buffered_differs_from_v2_only_by_the_structural_tolerance():
+    from dataclasses import asdict
+
+    v2 = PullbackParams.from_preset("v2")
+    v2b = PullbackParams.from_preset("v2_buffered")
+    assert v2.breakout_low_buffer_atr == 0.0 and v2.hold_breakout_low is True
+    assert v2b.preset_name == "v2_buffered"
+    assert v2b.breakout_low_buffer_atr == 0.15
+    a, b = asdict(v2b), asdict(v2)
+    a.update(preset_name=b["preset_name"], breakout_low_buffer_atr=0.0)
+    assert a == b, "v2_buffered must not change any other V2 rule"
 
 
 def test_compute_stop_modes():
@@ -332,3 +378,11 @@ def test_report_builds_with_and_without_study(tmp_path=None):
                               summary_meta=meta, capital=100_000.0, study=study)
     assert full.exists()
     assert full.stat().st_size > plain.stat().st_size
+
+
+def test_research_workflow_exposes_buffered_preset_but_defaults_to_v2():
+    wf = (Path(__file__).parent / ".github/workflows/pullback_5phase_backtest.yml").read_text()
+    assert "workflow_dispatch" in wf
+    assert 'default: "v2"' in wf, "the buffered variant must never become the default"
+    assert "- v2_buffered" in wf, "manual workflow should expose the additive buffered preset"
+    assert "--full-study" in wf, "manual workflow keeps the full study enabled"
