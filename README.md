@@ -74,6 +74,22 @@ python full_scanner.py
 - **Live alert:** `python pullback_5phase_alert.py --mode intraday|postclose|explain|digest` (workflow: `pullback_5phase_alert.yml`, **15:16 IST forming** + **16:15 IST confirm/tracking**). Book in `pullback_5phase_state.json`; Telegram dedup via shared `alert_state.py`.
 - **Tests:** `python -m pytest test_pullback_5phase.py -q`
 
+**Measured baseline** — full NSE archive (`eod2_data`, 2,057 symbols with ≥200 bars), breakouts from 2021-01-01 to 2026-12-17, V2 preset:
+
+| Metric | V2 Hybrid | V1 Base (3R) | Turn + PB_Low SL | Blind Dip |
+|---|---:|---:|---:|---:|
+| Trades | 32 | 137 | 137 | 256 |
+| Win rate | **53.1%** | 34.3% | 28.5% | 23.8% |
+| Expectancy | **+5.45% (+1.00R)** | +2.60% (+0.33R) | +0.35% (+0.10R) | −0.64% (−0.25R) |
+| Profit factor | **3.03** | 1.47 | 1.08 | 0.66 |
+| IS ≤2023 / OOS ≥2024 | +10.49% / +0.40% | +5.21% / −0.29% | +1.81% / −1.27% | −0.79% / −0.39% |
+
+4,572 5-phase breakout cycles → 32 qualifying pullbacks (**0.7%**), i.e. ~5 trades/year.
+Best +85.5% (`FSL`), worst −6.61%, median hold 14 sessions, exits 50% trail-stop / 44% stop.
+Read this as *very* selective: the in-sample edge fades in 2025–26, so the filters are cheap
+insurance but no guarantee — `v2_norally` (7-day rally window, mild look-ahead) gives 61 trades
+at +3.53% for comparison.
+
 ## Add-on alert: Shake-Low → Green Next Day (2026-09-25)
 
 A **purely additive** 5th alert. Every original phase, condition and alert is

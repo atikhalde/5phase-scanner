@@ -15,8 +15,9 @@ from typing import Any
 import pandas as pd
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
-from reportlab.lib.styles import getSampleStyleSheet
-from reportlab.platypus import PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+from reportlab.platypus import (KeepTogether, PageBreak, Paragraph, SimpleDocTemplate,
+                                Spacer, Table, TableStyle)
 
 DEFAULT_CAPITAL = 100000.0
 
@@ -158,16 +159,19 @@ def build_pullback_pdf(df: pd.DataFrame, out_path: str | Path,
         # Ablation
         abl = grids.get("ablation") or []
         if abl:
-            story.append(Paragraph("Ablation Matrix (same breakouts, different Stage-2 rules)", styles["Heading2"]))
+            # Wrap the long variant labels so they fit the first column.
+            cell = ParagraphStyle("ablcell", parent=styles["Normal"], fontSize=6.5, leading=7.6)
             data = [["Variant", "n", "Win%", "Exp%", "PF"]]
             for row in abl:
+                label = Paragraph(str(row.get("label", "")).replace("&", "&amp;")
+                                  .replace("<", "&lt;").replace(">", "&gt;"), cell)
                 if row.get("n_closed", 0) == 0:
-                    data.append([str(row.get("label", ""))[:60], "0", "--", "--", "--"])
+                    data.append([label, "0", "--", "--", "--"])
                 else:
-                    data.append([str(row.get("label", ""))[:60], str(row["n_closed"]),
+                    data.append([label, str(row["n_closed"]),
                                  f"{float(row['win_rate']):.1f}%", f"{float(row['expectancy_net']):+.2f}%",
                                  f"{float(row['profit_factor']):.2f}"])
-            t = Table(data, colWidths=[280, 40, 60, 60, 50])
+            t = Table(data, colWidths=[265, 38, 58, 62, 55])
             t.setStyle(TableStyle([
                 ("BACKGROUND", (0, 0), (-1, 0), colors.grey),
                 ("TEXTCOLOR", (0, 0), (-1, 0), colors.whitesmoke),
@@ -175,7 +179,9 @@ def build_pullback_pdf(df: pd.DataFrame, out_path: str | Path,
                 ("ALIGN", (1, 0), (-1, -1), "CENTER"),
                 ("GRID", (0, 0), (-1, -1), 0.25, colors.black),
             ]))
-            story.append(t)
+            # Keep the heading with its table instead of orphaning it at a page break.
+            story.append(KeepTogether([Paragraph(
+                "Ablation Matrix (same breakouts, different Stage-2 rules)", styles["Heading2"]), t]))
             story.append(Spacer(1, 12))
 
         # Top trades
