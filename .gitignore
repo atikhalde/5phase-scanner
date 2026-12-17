@@ -13,3 +13,6 @@ full_reversals_today_*.csv
 full_recent_reversals_fired_*.csv
 nse_eq_universe.csv
 .venv/
+pullback_5phase_trades.csv
+pullback_5phase_trades.meta.json
+pullback_5phase_report.pdf

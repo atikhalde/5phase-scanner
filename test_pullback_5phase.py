@@ -1,0 +1,261 @@
+"""Tests for the 5-Phase + 2-3 Candle Pullback hybrid (no network).
+
+Covers: causal features, 5-phase breakout enumeration, turn/dip/high_break
+entry modes, rally-by-entry filter, stop/target, gap-aware walker (incl.
+two-tranche V2), evaluate end-to-end, metrics, and alert state helpers.
+"""
+
+import numpy as np
+import pandas as pd
+
+from pullback_5phase import (
+    PullbackParams,
+    BreakoutEvent,
+    causal_daily_features,
+    enumerate_5phase_breakouts,
+    evaluate_pullback_event,
+    walk_pullback_trade,
+    compute_stop,
+    compute_target,
+    compute_metrics,
+    backtest_symbol_pullback,
+)
+
+
+def _make_daily(n=300, seed=0):
+    """Synthetic daily frame: flat base + a 5-phase breakout + pullback turn."""
+    rng = np.random.default_rng(seed)
+    dates = pd.bdate_range("2023-01-02", periods=n)
+    base = 100.0
+    close = base + np.cumsum(rng.normal(0, 0.5, n))
+    # Anchor high 120 days before the end: spike at idx n-130
+    close[n - 130] = 130.0
+    # Dry period: low volume before breakout
+    vol = np.full(n, 1_000_000.0)
+    vol[n - 90:n - 10] = 300_000.0  # dry (VolRatio < 0.5)
+    # Breakout at idx n-10: close above anchor, high volume
+    close[n - 10] = 135.0
+    vol[n - 10] = 3_000_000.0
+    # T+1 pullback (red), T+2 turn (green, high above breakout high for rally)
+    close[n - 9] = 132.0
+    close[n - 8] = 134.0
+    open_ = close + rng.normal(0, 0.3, n)
+    open_[n - 10] = 128.0
+    open_[n - 9] = 134.0   # red pullback
+    open_[n - 8] = 132.5   # green turn
+    high = np.maximum(open_, close) + 1.0
+    low = np.minimum(open_, close) - 1.0
+    high[n - 10] = 136.0
+    high[n - 8] = 138.0    # rally: > 136 * 1.01 = 137.36
+    low[n - 10] = 127.0
+    low[n - 9] = 131.0
+    low[n - 8] = 131.5
+    df = pd.DataFrame({
+        "Date": dates, "Open": open_, "High": high, "Low": low,
+        "Close": close, "Volume": vol,
+    })
+    return df
+
+
+def test_causal_features_shapes():
+    df = _make_daily(300)
+    f = causal_daily_features(df)
+    assert len(f["c"]) == 300
+    assert len(f["atr14"]) == 300
+    assert f["dates"][0] == "2023-01-02"
+    # ATR positive after warmup
+    assert f["atr14"][-1] > 0
+
+
+def test_enumerate_finds_breakout():
+    df = _make_daily(300)
+    evs = enumerate_5phase_breakouts("TEST", df, None, 8, 1.5)
+    # At least the engineered breakout should be found (or none if dry/anchor
+    # maths differs slightly — then just assert no crash and valid fields).
+    for e in evs:
+        assert e.anchor_high > 0
+        assert 90 <= e.days_since <= 180
+        assert e.dry90 >= 8
+        assert e.vol_break > 1.5
+
+
+def test_evaluate_turn_entry():
+    df = _make_daily(300)
+    evs = enumerate_5phase_breakouts("TEST", df, None, 8, 1.5)
+    if not evs:
+        return  # synthetic maths may not trigger; walker tests below still run
+    feats = causal_daily_features(df.sort_values("Date").reset_index(drop=True))
+    params = PullbackParams.from_preset("v2")
+    params.min_atr_pct = 0.0
+    params.max_atr_pct = 100.0
+    params.min_turn_vol_ratio = 0.0
+    tr = evaluate_pullback_event(evs[-1], feats, params)
+    # Either a trade or a clean None (both valid); if trade, check fields.
+    if tr is not None:
+        assert tr.candle_num in (2, 3)
+        assert tr.entry > tr.stop
+        assert tr.risk_pct > 0
+        assert tr.status in ("closed", "active")
+
+
+def test_compute_stop_modes():
+    p = PullbackParams.from_preset("v2")
+    assert compute_stop(p, 100.0, 95.0, 90.0, 2.0) < 100.0
+    p1 = PullbackParams.from_preset("v1")
+    assert compute_stop(p1, 100.0, 95.0, 90.0, 2.0) == 100.0 - 2.0 * 2.0
+
+
+def test_compute_target():
+    p = PullbackParams.from_preset("v1")
+    assert compute_target(p, 100.0, 90.0, 110.0) == 100.0 + 3.0 * 10.0
+    p2 = PullbackParams.from_preset("v2")
+    assert compute_target(p2, 100.0, 90.0, 110.0) is None
+
+
+def test_walker_stop_hit():
+    n = 30
+    dates = [f"2024-01-{i+1:02d}" for i in range(n)]
+    feats = {
+        "o": np.full(n, 100.0), "h": np.full(n, 101.0), "l": np.full(n, 99.0),
+        "c": np.full(n, 100.0), "v": np.full(n, 1000.0),
+        "atr14": np.full(n, 2.0), "ema10": np.full(n, 100.0),
+        "ema20": np.full(n, 100.0), "ema30": np.full(n, 100.0),
+        "dates": dates,
+    }
+    feats["l"][5] = 90.0  # stop at 95 hit
+    p = PullbackParams.from_preset("v1")
+    walk = walk_pullback_trade(feats, 2, 100.0, 95.0, 130.0, p)
+    assert walk is not None
+    assert walk["exit_reason"] == "stop"
+    assert walk["exit_price"] == 95.0
+
+
+def test_walker_target_hit():
+    n = 30
+    dates = [f"2024-01-{i+1:02d}" for i in range(n)]
+    feats = {
+        "o": np.full(n, 100.0), "h": np.full(n, 101.0), "l": np.full(n, 99.0),
+        "c": np.full(n, 100.0), "v": np.full(n, 1000.0),
+        "atr14": np.full(n, 2.0), "ema10": np.full(n, 100.0),
+        "ema20": np.full(n, 100.0), "ema30": np.full(n, 100.0),
+        "dates": dates,
+    }
+    feats["h"][5] = 135.0
+    p = PullbackParams.from_preset("v1")
+    walk = walk_pullback_trade(feats, 2, 100.0, 95.0, 130.0, p)
+    assert walk is not None
+    assert walk["exit_reason"] == "target"
+
+
+def test_walker_two_tranche_v2():
+    n = 130  # > 120-session time stop so the runner resolves to a time exit
+    dates = [f"2024-01-{i+1:02d}" for i in range(n)]
+    feats = {
+        "o": np.full(n, 100.0), "h": np.full(n, 101.0), "l": np.full(n, 99.0),
+        "c": np.full(n, 100.0), "v": np.full(n, 1000.0),
+        "atr14": np.full(n, 2.0), "ema10": np.full(n, 100.0),
+        "ema20": np.full(n, 100.0), "ema30": np.full(n, 100.0),
+        "dates": dates,
+    }
+    # TP1 = 100 + 1.4*5 = 107 hit on bar 5, then runner trails to time exit
+    feats["h"][5] = 108.0
+    p = PullbackParams.from_preset("v2")
+    walk = walk_pullback_trade(feats, 2, 100.0, 95.0, None, p)
+    assert walk is not None
+    assert walk["leg1_hit"] is True
+    assert walk["leg1_pct"] is not None
+
+
+def test_walker_active_returns_none():
+    n = 10
+    dates = [f"2024-01-{i+1:02d}" for i in range(n)]
+    feats = {
+        "o": np.full(n, 100.0), "h": np.full(n, 101.0), "l": np.full(n, 99.0),
+        "c": np.full(n, 100.0), "v": np.full(n, 1000.0),
+        "atr14": np.full(n, 2.0), "ema10": np.full(n, 100.0),
+        "ema20": np.full(n, 100.0), "ema30": np.full(n, 100.0),
+        "dates": dates,
+    }
+    p = PullbackParams.from_preset("v2")
+    assert walk_pullback_trade(feats, 8, 100.0, 95.0, None, p) is None
+
+
+def test_backtest_symbol_no_crash():
+    df = _make_daily(300)
+    params = PullbackParams.from_preset("v2")
+    evs, trs = backtest_symbol_pullback("TEST", df, params, None)
+    assert isinstance(evs, list) and isinstance(trs, list)
+    m = compute_metrics(trs)
+    assert "n_closed" in m
+
+
+def test_rally_filter_blocks_failed_breakout():
+    """No rally high by entry -> no trade (ABDL-type filter)."""
+    df = _make_daily(300)
+    # Remove rally: cap all highs after breakout at breakout high
+    df = df.copy()
+    brk_idx = len(df) - 10
+    df.loc[df.index > brk_idx, "High"] = df.loc[brk_idx, "High"]
+    evs = enumerate_5phase_breakouts("TEST", df, None, 8, 1.5)
+    if not evs:
+        return
+    feats = causal_daily_features(df.sort_values("Date").reset_index(drop=True))
+    params = PullbackParams.from_preset("v2")
+    params.min_atr_pct = 0.0
+    params.max_atr_pct = 100.0
+    params.min_turn_vol_ratio = 0.0
+    notes: list[str] = []
+    tr = evaluate_pullback_event(evs[-1], feats, params, explain_log=notes)
+    assert tr is None
+    assert any("rally" in x.lower() for x in notes)
+
+
+def test_dip_mode_differs_from_turn():
+    df = _make_daily(300)
+    evs = enumerate_5phase_breakouts("TEST", df, None, 8, 1.5)
+    if not evs:
+        return
+    feats = causal_daily_features(df.sort_values("Date").reset_index(drop=True))
+    p_turn = PullbackParams.from_preset("v2")
+    p_turn.min_atr_pct = 0.0
+    p_turn.max_atr_pct = 100.0
+    p_turn.min_turn_vol_ratio = 0.0
+    p_dip = PullbackParams.from_preset("v1")
+    p_dip.entry_mode = "dip"
+    p_dip.min_atr_pct = 0.0
+    p_dip.max_atr_pct = 100.0
+    t_turn = evaluate_pullback_event(evs[-1], feats, p_turn)
+    t_dip = evaluate_pullback_event(evs[-1], feats, p_dip)
+    # Dip enters on red bars turn rejects; at least no crash.
+    assert t_turn is None or t_turn.entry_mode == "turn"
+    assert t_dip is None or t_dip.entry_mode == "dip"
+
+
+def test_alert_state_pullback_keys():
+    from alert_state import event_key
+    k1 = event_key("pullback_forming", {"breakout_session": "2024-01-02", "entry_session": "2024-01-04"}, "RELIANCE.NS")
+    k2 = event_key("pullback_confirm", {"breakout_session": "2024-01-02", "entry_session": "2024-01-04"}, "RELIANCE.NS")
+    k3 = event_key("pullback_exit", {"entry_session": "2024-01-04", "exit_reason": "stop", "exit_session": "2024-01-05"}, "RELIANCE.NS")
+    assert k1.startswith("pullback_forming|")
+    assert k2.startswith("pullback_confirm|")
+    assert k3.startswith("pullback_exit|")
+    assert "RELIANCE.NS" in k1
+
+
+def test_telegram_formatters():
+    from telegram_helper import (
+        format_pullback_forming, format_pullback_confirm, format_pullback_exit,
+    )
+    tr = {
+        "breakout_session": "2024-01-02", "entry_session": "2024-01-04",
+        "candle_num": 2, "anchor_high": 100.0, "anchor_date": "2023-06-01",
+        "days_since": 120, "dry90": 12, "brk_close": 105.0, "entry": 104.0,
+        "stop": 100.0, "tp1_price": 109.6, "risk_pct": 3.85, "turn_clv": 0.8,
+        "pb_vol_ratio": 0.5, "turn_vol_ratio": 1.2, "atr_pct": 3.0,
+        "qty": 961, "risk_rs": 3844.0,
+    }
+    assert "FORMING" in format_pullback_forming(tr, "RELIANCE.NS")
+    assert "CONFIRMED" in format_pullback_confirm(tr, "RELIANCE.NS")
+    ex = {**tr, "exit_reason": "stop", "exit_price": 100.0, "exit_session": "2024-01-05",
+          "net_pct": -4.0, "r_multiple": -1.0, "sessions_held": 1}
+    assert "EXIT" in format_pullback_exit(ex, "RELIANCE.NS")

@@ -1,0 +1,194 @@
+name: Pullback 2-3 Candle Backtest (5-Phase Hybrid, manual research)
+
+# Read-only, manually-triggered research job that replays the 5-phase breakout
+# + 2-3 candle pullback turn rule over NSE equity history and produces a PDF
+# report + full trade register CSV. Does NOT commit anything.
+#
+# Defaults to the V2 Hybrid preset (pullback_5phase.py --preset v2):
+#   Stage-1: Phase1 anchor 90-180d + Dry90>=8 + Vol>1.5x + EMA50 (scanner.py parity)
+#   Stage-2: +2/+3 turn (CLV>=0.60, dry PB, depth<=1.8 ATR, rally-by-entry)
+#   Exits: TightStruct stop + 35% @1.40R + Chandelier 3.8xATR runner
+
+on:
+  workflow_dispatch:
+    inputs:
+      preset:
+        description: "Model preset (v2 = Hybrid Precision | v2_single = 1-Lot | v2_norally = research | v1 = Legacy 3R)"
+        type: choice
+        options:
+          - v2
+          - v2_single
+          - v2_norally
+          - v1
+        default: "v2"
+      start:
+        description: "First breakout session YYYY-MM-DD"
+        type: string
+        default: "2021-01-01"
+      end:
+        description: "Optional cutoff date YYYY-MM-DD (leave blank for latest available)"
+        type: string
+        default: ""
+      entry_mode:
+        description: "Entry mode override ('preset' keeps the selected preset's mode)"
+        type: choice
+        options:
+          - preset
+          - turn
+          - dip
+          - high_break
+        default: "preset"
+      entry_bars:
+        description: "Optional pullback candle numbers override (e.g. 2,3 - leave blank for preset)"
+        type: string
+        default: ""
+  repository_dispatch:
+    types: [pullback_5phase_backtest]
+
+concurrency:
+  group: pullback-5phase-backtest
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  pullback_backtest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt matplotlib
+
+      - name: Fetch NSE daily equity archive
+        run: |
+          set -euo pipefail
+          git clone --depth 1 https://github.com/BennyThadikaran/eod2_data.git /tmp/eod2_data
+          echo "files: $(ls /tmp/eod2_data/daily | wc -l)"
+
+      - name: Run 5-phase pullback backtest & generate PDF
+        shell: bash
+        env:
+          PB_PRESET: ${{ inputs.preset || 'v2' }}
+          PB_START: ${{ inputs.start || '2021-01-01' }}
+          PB_END: ${{ inputs.end }}
+          PB_MODE: ${{ inputs.entry_mode }}
+          PB_BARS: ${{ inputs.entry_bars }}
+        run: |
+          set -euo pipefail
+          ARGS=(
+            --preset "$PB_PRESET"
+            --data-dir /tmp/eod2_data/daily
+            --start "$PB_START"
+            --compare-matrix
+            --csv-out pullback_5phase_trades.csv
+            --pdf-out pullback_5phase_report.pdf
+            --show-trades 20
+          )
+          if [[ -n "$PB_END" ]]; then
+            ARGS+=(--end "$PB_END")
+          fi
+          if [[ -n "$PB_MODE" && "$PB_MODE" != "preset" ]]; then
+            ARGS+=(--entry-mode "$PB_MODE")
+          fi
+          if [[ -n "$PB_BARS" ]]; then
+            ARGS+=(--entry-bars "$PB_BARS")
+          fi
+          python pullback_5phase.py "${ARGS[@]}"
+          # Zero qualifying setups is a legitimate research outcome - warn, don't fail.
+          if [[ ! -s pullback_5phase_trades.csv ]]; then
+            echo "::warning::no qualifying pullback trades - check the funnel in the log"
+          fi
+          if [[ ! -s pullback_5phase_report.pdf ]]; then
+            echo "::warning::no PDF report generated"
+          fi
+
+      - name: Publish Summary to GitHub Actions Job Summary
+        if: success()
+        run: |
+          python - << 'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          from pathlib import Path
+          import pandas as pd
+
+          if not Path("pullback_5phase_trades.csv").exists():
+              print("## 5-Phase Pullback Backtest\n\nNo qualifying setups in this window.")
+              raise SystemExit(0)
+          df = pd.read_csv("pullback_5phase_trades.csv")
+          mpath = Path("pullback_5phase_trades.meta.json")
+          meta = json.loads(mpath.read_text()) if mpath.exists() else {}
+          p = meta.get("params", {})
+          s = meta.get("summary", {})
+          abl = meta.get("optimization_grids", {}).get("ablation", [])
+
+          closed = df[df["status"] == "closed"].dropna(subset=["net_pct"])
+          active = df[df["status"] == "active"]
+          preset = str(p.get("preset_name", "v2")).upper()
+
+          print(f"## 5-Phase Breakout (2-3 Candle Pullback) Backtest — Preset `{preset}`\n")
+          if not closed.empty:
+              v = closed["net_pct"].astype(float)
+              r = closed["r_multiple"].astype(float)
+              gp = float(v[v > 0].sum())
+              gl = float(-v[v <= 0].sum())
+              pf = f"{gp / gl:.2f}" if gl > 0 else "inf"
+              win_pct = (v > 0).mean() * 100.0
+              aw = v[v > 0].mean() if (v > 0).any() else 0.0
+              al = v[v <= 0].mean() if (v <= 0).any() else 0.0
+              b15 = (v >= 15.0).mean() * 100.0
+              b25 = (v >= 25.0).mean() * 100.0
+              print("| Metric | Value | Metric | Value |")
+              print("|---|---|---|---:|")
+              print(f"| **Symbols / 5-phase cycles** | `{s.get('n_symbols', '-')}` / `{s.get('n_events', '-')}` | **Resolved / Active** | `{len(closed)}` / `{len(active)}` |")
+              print(f"| **Win Rate** | **`{win_pct:.1f}%`** | **Profit Factor** | **`{pf}`** |")
+              print(f"| **Net Expectancy** | **`{v.mean():+.2f}%` (`{r.mean():+.2f}R`)** | **Avg Win / Avg Loss** | `{aw:+.2f}%` / `{al:+.2f}%` |")
+              print(f"| **Big Winners (`>=15%` / `>=25%`)** | `{b15:.1f}%` / `{b25:.1f}%` (Best `{v.max():+.1f}%`) | **Worst Single Loss** | `{v.min():+.2f}%` |")
+              print()
+
+          if not active.empty:
+              print(f"### Active / Open Setups at Cutoff (`{len(active)}`)\n")
+              print("| Symbol | Brk Date | Entry Date | Bar | Entry (Rs) | SL (Rs) | Risk % | CLV | TurnVol |")
+              print("|---|---|---|---:|---:|---:|---:|---:|---:|")
+              for _, row in active.sort_values(["entry_session", "symbol"]).iterrows():
+                  ent = float(row["entry"])
+                  sl = float(row["stop"])
+                  tv = f"{float(row['turn_vol_ratio']):.2f}x" if pd.notna(row.get("turn_vol_ratio")) else "-"
+                  print(f"| **{row['symbol']}** | {row['breakout_session']} | **{row['entry_session']}** | +{int(row['candle_num'])} | {ent:,.2f} | {sl:,.2f} | -{float(row['risk_pct']):.2f}% | {float(row['turn_clv']):.2f} | {tv} |")
+              print()
+
+          if abl:
+              print("### Ablation Matrix\n")
+              print("| Variant | Closed | Win% | Exp% | Exp(R) | PF | IS | OOS |")
+              print("|---|---:|---:|---:|---:|---:|---:|---:|")
+              for w in abl:
+                  wr = w.get("win_rate")
+                  en = w.get("expectancy_net")
+                  er = w.get("expectancy_r")
+                  pf = w.get("profit_factor")
+                  label = str(w['label']).replace("|", "\\|")
+                  print(f"| {label} | {w.get('n_closed', 0)} | "
+                        f"{f'{wr:.1f}%' if wr is not None else '--'} | "
+                        f"{f'{en:+.2f}%' if en is not None else '--'} | "
+                        f"{f'{er:+.2f}R' if er is not None else '--'} | "
+                        f"{f'{pf:.2f}' if pf is not None else '--'} | "
+                        f"{w.get('is_exp', 0):+.2f}% | {w.get('oos_exp', 0):+.2f}% |")
+          PY
+
+      - name: Upload trades CSV and PDF report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pullback-5phase-backtest
+          path: |
+            pullback_5phase_trades.csv
+            pullback_5phase_trades.meta.json
+            pullback_5phase_report.pdf
+          if-no-files-found: warn
+          retention-days: 90

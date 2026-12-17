@@ -64,6 +64,16 @@ python full_scanner.py
 - Full NSE 2075 EQ with this logic = 1291 trades / 5Y = 21.5/month → with rally>breakout filter = 3.45/month high-quality
 - Nifty500 with same logic = ~311 trades /5Y = 5.1/month → with rally filter ~150-200 trades
 
+### 4. Pullback 2-3 Candle (5-Phase Hybrid) — Backtest + Live Alert (NEW)
+> Hybrid of this repo's 5-phase breakout + `atikhalde/weekly`'s 2–3 candle pullback turn (V2). Stage-1 is **unchanged** 5-phase Phase1–3; Stage-2 replaces Phase4b/5 shakeout-reversal with the fast +2/+3 turn entry.
+
+- **Stage-1 (anchor, `scanner.py` parity):** Phase1 anchor 90–180d + Dry90≥8 + Phase3 `Close>Anchor + Vol>1.5x + Close>EMA50`. Phase4a rally (`high > breakout_high×1.01`) must confirm **by the entry bar** (zero hindsight; `v2_norally` uses the full 7-day window for research).
+- **Stage-2 (pullback, ported from weekly V2):** 1–2 dry pullback candles, then green **turn** on candle +2/+3: `Close>Open`, `CLV≥0.60`, depth `≤1.8×ATR`, hold breakout low, undercut `≤4%` vs anchor, `PB_Vol≤0.85×Brk_Vol`, `Turn_Vol≥0.85×PB_Vol`, `ATR% 2.3–5.5%`. No 52W/breadth filters (kept 5-phase Dry90/EMA50/VolRatio instead).
+- **Exits (V2 asymmetric, gap-aware, 0.22% cost):** `TightStruct` stop `max(E−1.75×ATR, PB_Low−0.35×ATR)` ≤6.5% risk → **35% @ +1.40R** (runner to −0.50R) → **65% Chandelier `High−3.8×ATR`** after +2.0R (120d cap) + `Close<PB_Low` / 12d stall exits.
+- **Backtest:** `python pullback_5phase.py --data-dir /tmp/eod2_data/daily --preset v2 --compare-matrix --csv-out pullback_5phase_trades.csv --pdf-out pullback_5phase_report.pdf` (workflow: `pullback_5phase_backtest.yml`, manual).
+- **Live alert:** `python pullback_5phase_alert.py --mode intraday|postclose|explain|digest` (workflow: `pullback_5phase_alert.yml`, **15:16 IST forming** + **16:15 IST confirm/tracking**). Book in `pullback_5phase_state.json`; Telegram dedup via shared `alert_state.py`.
+- **Tests:** `python -m pytest test_pullback_5phase.py -q`
+
 ## Add-on alert: Shake-Low → Green Next Day (2026-09-25)
 
 A **purely additive** 5th alert. Every original phase, condition and alert is
@@ -124,12 +134,19 @@ scanner runs and cross-scanner suppression).
 - `scanner.py` — exact same conditions
 - `daily_scanner.py` — daily watchlist + live alerts (Nifty500)
 - `full_scanner.py` — same logic, FULL NSE EQ (~2000 symbols); standalone, reuses `scanner.py`/`daily_scanner.py`/`telegram_helper.py` without modifying them
-- `telegram_helper.py` — Telegram sender
+- `pullback_5phase.py` — 5-phase + 2–3 candle pullback backtest engine (V2 hybrid)
+- `pullback_5phase_alert.py` — live pullback scanner/alert (intraday forming + postclose confirm + runner tracking)
+- `pullback_5phase_pdf.py` — pullback backtest PDF report
+- `pullback_5phase_state.json` — live pullback book (open/closed trades; written by the alert workflow)
+- `telegram_helper.py` — Telegram sender (+ pullback formatters)
 - `alert_state.py` — once-per-session Telegram alert deduplication registry
 - `test_alert_dedup.py` — tests for duplicate-alert suppression
 - `test_shake_green_alert.py` — tests for the Shake-Low → Green Next Day add-on
+- `test_pullback_5phase.py` — tests for the 5-phase pullback hybrid
 - `backtest_5y.py` — 5Y backtest + PDF
 - `.github/workflows/daily_scanner.yml`
+- `.github/workflows/pullback_5phase_backtest.yml` — manual pullback backtest + PDF
+- `.github/workflows/pullback_5phase_alert.yml` — 15:16/16:15 IST pullback alerts
 - `workflow_templates/full_scanner.yml` — copy to `.github/workflows/` to enable the full-EQ scan (needs `workflows` permission to commit)
 - `.github/workflows/backtest_5y.yml`
 - `requirements.txt`
@@ -141,4 +158,8 @@ export TELEGRAM_BOT_TOKEN=xxx
 export TELEGRAM_CHAT_ID=yyy
 python daily_scanner.py
 python backtest_5y.py
+python -m pytest test_pullback_5phase.py -q
+python pullback_5phase.py --symbols RELIANCE,TCS --preset v2 --explain RELIANCE
+python pullback_5phase_alert.py --mode digest
+python pullback_5phase_alert.py --mode intraday --dry-run --symbols RELIANCE,TCS
 ```
