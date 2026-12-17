@@ -613,6 +613,43 @@ def build_pullback_pdf(df: pd.DataFrame, out_path: str | Path,
             f"Compounded Swing Portfolio Equity &amp; Underwater Drawdown "
             f"(initial Rs {_pct(portfolio.get('start')):,.0f}, 5 max concurrent slots)", styles["H2"]))
         story.append(Image(str(eq_path), width=182 * mm, height=87 * mm))
+
+    # --------------------------------------------- 1.1 headline read (plain English)
+    exits = (closed_df["exit_reason"].value_counts().to_dict()
+             if "exit_reason" in getattr(closed_df, "columns", []) else {})
+    exit_bits = " · ".join(f"{_reason(k)} {v}" for k, v in
+                           sorted(exits.items(), key=lambda kv: -kv[1])[:4]) if exits else "n/a"
+    wf_rows = {str(r.get("label", ""))[:2]: r for r in (study.get("waterfall") or [])}
+    s5_worst = _pct((wf_rows.get("S5") or {}).get("worst_net"))
+    s4_worst = _pct((wf_rows.get("S4") or {}).get("worst_net"))
+    s4_loss = _pct((wf_rows.get("S4") or {}).get("avg_loss"))
+    bullets = [
+        f"<b>The edge is accuracy, not forecasting.</b> {win_rate:.1f}% of the {len(closed_df)} resolved "
+        f"setups reached a good exit against a {be_wr:.1f}% break-even bar implied by the "
+        f"{_ratio(payoff, 2)}x payoff, so the average trade is {exp_net:+.2f}% "
+        f"({exp_r:+.2f}R) net of {_f(params_meta.get('round_trip_cost_pct'), 2)}% round-trip cost.",
+        f"<b>Downside is engineered, upside is left open.</b> Worst trade {worst_net:+.2f}% and average "
+        f"loss {al:+.2f}% (both capped by the tight-structure SL), while the top "
+        f"{big15:.1f}% of trades ran ≥+15% and the biggest made {best_net:+.2f}%. Exits were "
+        f"{exit_bits}; median hold {med_hold:.0f} sessions.",
+        f"<b>What is proven and what is not.</b> In-sample (≤2023) expectancy is {is_exp:+.2f}% but "
+        f"2024-onward is only {oos_exp:+.2f}% with a t-stat of {tstat:.2f} on N={len(closed_df)} — "
+        f"directionally sound, statistically thin. Treat position size as exploratory, not a promise.",
+    ]
+    if s4_worst and s5_worst:
+        bullets[1] += (f" The small-loss SL step is what did it: average loss went {s4_loss:+.2f}% → "
+                       f"{al:+.2f}% and the worst trade {s4_worst:+.2f}% → {s5_worst:+.2f}% (see S4→S5, page 2).")
+    hdata = [[Paragraph("<b>1.1 Headline read</b> — the whole study in three sentences", styles["H2"])]]
+    hdata += [[Paragraph(f"• {b}", styles["Small"])] for b in bullets]
+    htab = Table(hdata, colWidths=[182 * mm], hAlign="LEFT")
+    htab.setStyle(TableStyle([
+        ("BOX", (0, 0), (-1, -1), 0.6, ACCENT),
+        ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#f6f8fb")),
+        ("LEFTPADDING", (0, 0), (-1, -1), 5), ("RIGHTPADDING", (0, 0), (-1, -1), 5),
+        ("TOPPADDING", (0, 0), (-1, -1), 3), ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+    ]))
+    story.append(Spacer(1, 7))
+    story.append(htab)
     story.append(PageBreak())
 
     # --------------------------------------------------- 2. Waterfall + laws
