@@ -1,13 +1,17 @@
 """Persistent, once-per-event Telegram alert deduplication.
 
-Both scanners recompute the same alert lists on every run.  Without state,
-a breakout that happened at 09:30 is re-sent on every 15-minute scan, and an
-EOD full scan re-sends everything the daily scanner already announced.
+The scanners can run in parallel, so they do not share a mutable registry while
+scanning.  In workflow mode they write an outbox (``ALERT_OUTBOX``) and a small
+notification job delivers it under a common concurrency group.  The notification
+job restores/saves the registry and is the only writer of that registry.
+
+For local use the original direct-send behaviour is unchanged.  Set
+``ALERT_DEDUP=0`` to disable deduplication for local debugging, or set
+``ALERT_OUTBOX`` to queue messages instead of sending them immediately.
 
 State is stored in a small JSON file that GitHub Actions restores from the
-Actions cache at the start of a run and saves (under a new key) afterwards.
-The file is keyed by IST date, so it resets itself every trading session.
-Set ALERT_DEDUP=0 to disable deduplication (useful for local debugging).
+Actions cache at the start of a notification run and saves afterwards.  The file
+is keyed by IST date, so it resets itself every trading session.
 """
 
 import hashlib
@@ -17,6 +21,7 @@ from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 DEFAULT_STATE_FILE = ".alert-state/sent_alerts.json"
+DEFAULT_OUTBOX_FILE = ".alert-state/outbox.json"
 
 
 def dedup_enabled():
@@ -27,6 +32,15 @@ def state_path():
     return os.getenv("ALERT_STATE_FILE", DEFAULT_STATE_FILE)
 
 
+def outbox_enabled():
+    """True when a scan should enqueue alerts for the notification job."""
+    return bool(os.getenv("ALERT_OUTBOX", "").strip())
+
+
+def outbox_path():
+    return os.getenv("ALERT_OUTBOX", DEFAULT_OUTBOX_FILE)
+
+
 def ist_today():
     return datetime.now(ZoneInfo("Asia/Kolkata")).date().isoformat()
 
@@ -35,8 +49,71 @@ def empty_state():
     return {"version": 1, "date": ist_today(), "sent": {}}
 
 
+def _write_json_atomic(path, value):
+    parent = os.path.dirname(path) or "."
+    os.makedirs(parent, exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(value, f, sort_keys=True, ensure_ascii=False)
+    os.replace(tmp, path)
+
+
+def init_outbox():
+    """Create an empty outbox once, including for scans with no alerts."""
+    path = outbox_path()
+    if not os.path.exists(path):
+        _write_json_atomic(path, [])
+    return path
+
+
+def enqueue_alert(key, message, parse_mode="Markdown"):
+    """Append one delivery to the scan outbox without marking it as sent.
+
+    The notification job, rather than the scanner, owns the sent registry.  A
+    failed enqueue is returned as False so callers do not count it as delivered.
+    """
+    if not outbox_enabled():
+        return False
+    path = init_outbox()
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            items = json.load(f)
+        if not isinstance(items, list):
+            items = []
+    except (OSError, ValueError):
+        items = []
+    items.append({"key": str(key), "message": str(message), "parse_mode": parse_mode})
+    try:
+        _write_json_atomic(path, items)
+        return True
+    except OSError as e:
+        print(f"alert_state: could not write outbox {path}: {e}")
+        return False
+
+
+def _migrate_legacy_summary(state):
+    """Treat an old content-hash summary entry as the new daily summary key."""
+    sent = state.setdefault("sent", {})
+    has_legacy_summary = any(
+        key.startswith("summary|") and key.count("|") == 1 for key in sent
+    )
+    if has_legacy_summary:
+        sent.setdefault(
+            report_key("daily"),
+            datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        )
+    return state
+
+
 def load_state():
-    """Load today's sent-alert registry, discarding stale/old sessions."""
+    """Load today's sent-alert registry, discarding stale/old sessions.
+
+    Scan-phase outbox mode deliberately starts with an empty registry: the
+    dedicated notification job performs the actual cross-workflow deduplication.
+    """
+    if outbox_enabled():
+        init_outbox()
+        return empty_state()
     if not dedup_enabled():
         return empty_state()
     path = state_path()
@@ -51,21 +128,18 @@ def load_state():
     today = ist_today()
     if raw.get("date") != today or not isinstance(raw.get("sent"), dict):
         return {"version": 1, "date": today, "sent": {}}
-    return {"version": 1, "date": today, "sent": dict(raw["sent"])}
+    state = {"version": 1, "date": today, "sent": dict(raw["sent"])}
+    return _migrate_legacy_summary(state)
 
 
 def save_state(state):
     """Atomically persist the registry. Safe to call even when dedup is off."""
-    if not dedup_enabled():
+    if outbox_enabled() or not dedup_enabled():
+        # Scan-phase outboxes must never overwrite the shared registry.
         return False
     path = state_path()
     try:
-        parent = os.path.dirname(path) or "."
-        os.makedirs(parent, exist_ok=True)
-        tmp = path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(state, f, sort_keys=True)
-        os.replace(tmp, path)
+        _write_json_atomic(path, state)
         return True
     except OSError as e:
         print(f"alert_state: could not save {path}: {e}")
@@ -117,19 +191,33 @@ def digest_key(kind, text):
     return f"{kind}|{h}"
 
 
+def report_key(scope):
+    """Stable once-per-IST-day key for a scanner's summary report.
+
+    Live counts and prices can change between scans.  A content hash would treat
+    those harmless changes as a new alert; a scoped date key prevents that.
+    """
+    return f"summary|{scope}|{ist_today()}"
+
+
 def summary_key(watchlist_msg, recent_msg, stale_note=""):
+    """Legacy content key, retained for callers that need change detection."""
     return digest_key("summary", f"{watchlist_msg}\n{recent_msg}\n{stale_note}")
 
 
-def failure_key():
-    return f"data_failure|{ist_today()}"
+def failure_key(scope="data"):
+    return f"{scope}_failure|{ist_today()}"
 
 
 def is_new(state, key):
-    if not dedup_enabled():
+    if outbox_enabled() or not dedup_enabled():
         return True
     return key not in state.get("sent", {})
 
 
 def mark_sent(state, key):
+    # In outbox mode the notification job marks the key only after Telegram
+    # accepts the message.  Marking it here would incorrectly suppress delivery.
+    if outbox_enabled():
+        return
     state.setdefault("sent", {})[key] = datetime.now(timezone.utc).isoformat(timespec="seconds")

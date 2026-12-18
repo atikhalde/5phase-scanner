@@ -65,10 +65,12 @@ from alert_state import (
     load_state as load_alert_state,
     save_state as save_alert_state,
     event_key,
-    summary_key,
+    report_key,
     failure_key,
     is_new as alert_is_new,
     mark_sent as mark_alert_sent,
+    enqueue_alert,
+    outbox_enabled,
 )
 
 # Reuse the data-fetch + freshness/time helpers from the existing daily
@@ -184,9 +186,9 @@ def run_full_scan():
     bot_token = os.getenv("TELEGRAM_BOT_TOKEN")
     chat_id = os.getenv("TELEGRAM_CHAT_ID")
 
-    # DEDUP: share the registry with daily_scanner.py (same state file in the
-    # workflows) so an EOD full scan never re-announces a Nifty500 event that
-    # the intraday scan already sent today.
+    # DEDUP: the notification job shares one registry with daily_scanner.py
+    # (and pullback alerts), so an EOD full scan cannot re-announce an event
+    # that another scanner already delivered today.
     alert_registry = load_alert_state()
     new_alerts_sent = 0
 
@@ -197,6 +199,12 @@ def run_full_scan():
             print(f"DEDUP: already sent {k}")
             return False
         print(msg)
+        if outbox_enabled():
+            # The notification job owns the shared registry and Telegram send.
+            if enqueue_alert(k, msg):
+                new_alerts_sent += 1
+                return True
+            return False
         ok = send_telegram_message(bot_token, chat_id, msg)
         if ok:
             mark_alert_sent(alert_registry, k)
@@ -406,8 +414,9 @@ def run_full_scan():
     recent_msg = format_recent_reversals_fired(recent_reversals_fired)
 
     full_msg = header + "\n" + watchlist_msg + "\n\n" + recent_msg + stale_note
-    send_once("summary", {}, full_msg,
-              key=summary_key(watchlist_msg, recent_msg, stale_note))
+    # Share the daily summary key with daily_scanner.py: whichever scanner
+    # delivers first wins, and the other cannot send a second summary.
+    send_once("summary", {}, full_msg, key=report_key("daily"))
 
     if breakout_today:
         for tr in breakout_today:

@@ -235,21 +235,28 @@ end-to-end runs of both scanners with the data fetch stubbed out).
 
 The scanners re-detect the same event on every run: a 09:30 breakout is still
 "today's breakout" at 14:45, and the EOD full scan sees the same bars again.
+Workflow scans write an outbox instead of sending Telegram directly. A separate
+notification job in each workflow delivers that outbox through `alert_sender.py`;
+all three workflows use the shared `telegram-alert-delivery` concurrency group,
+so parallel scans cannot overwrite one another's sent-alert registry.
+
 `alert_state.py` keeps a small JSON registry of already-announced events:
 `breakout|ticker|date`, `shakeout|ticker|breakout|shake-date`,
-`reversal|ticker|date`, `shake_green|ticker|shake-date|green-date`, plus a
-content hash for the summary report and a once-per-day key for data-failure
-alerts. Both workflows restore this file from the Actions cache (shared key
-prefix `alerts-<IST date>-`) and save it after each run, so the full scanner
-cannot re-send an alert the daily scanner already delivered. CSV artifacts
-still contain every detection — only the Telegram sends are deduplicated.
+`reversal|ticker|date`, `shake_green|ticker|shake-date|green-date`, plus stable
+once-per-IST-day keys for the shared daily summary and failure notices. The
+notification job restores/saves this registry through the Actions cache (shared
+key prefix `alerts-<IST date>-`). Event alerts are sent once per real-world event;
+the daily/full summary is sent at most once per IST day. CSV artifacts still
+contain every detection — only Telegram delivery is deduplicated. The recent
+reversals section remains informational and does not create separate alerts.
 
 - `ALERT_DEDUP=0` disables deduplication for local debugging.
 - `ALERT_STATE_FILE` overrides the registry path (default `.alert-state/sent_alerts.json`).
-- Manual workflow dispatch supports `force=true` to bypass the duplicate-scan gates.
+- `ALERT_OUTBOX` queues scanner messages for `alert_sender.py` instead of sending immediately.
+- Manual workflow dispatch supports `force=true` to bypass duplicate-scan gates; it does not bypass event deduplication.
 
-Tests: `python3 test_alert_dedup.py` (18 checks, including two consecutive
-scanner runs and cross-scanner suppression).
+Tests: `python3 test_alert_dedup.py` (21 checks), `python3 test_alert_outbox.py`
+(5 queued-delivery regressions), and the pytest scanner/pullback suite.
 
 ## Files
 - `scanner.py` — exact same conditions
@@ -260,8 +267,10 @@ scanner runs and cross-scanner suppression).
 - `pullback_5phase_pdf.py` — pullback backtest PDF report
 - `pullback_5phase_state.json` — live pullback book (open/closed trades; written by the alert workflow)
 - `telegram_helper.py` — Telegram sender (+ pullback formatters)
-- `alert_state.py` — once-per-session Telegram alert deduplication registry
+- `alert_state.py` — once-per-session Telegram alert deduplication registry and scan outbox
+- `alert_sender.py` — serialized Telegram delivery for queued scanner outboxes
 - `test_alert_dedup.py` — tests for duplicate-alert suppression
+- `test_alert_outbox.py` — cross-run and cross-workflow outbox deduplication tests
 - `test_shake_green_alert.py` — tests for the Shake-Low → Green Next Day add-on
 - `test_pullback_5phase.py` — tests for the 5-phase pullback hybrid
 - `backtest_5y.py` — 5Y backtest + PDF

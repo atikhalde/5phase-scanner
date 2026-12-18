@@ -42,10 +42,12 @@ from alert_state import (
     load_state as load_alert_state,
     save_state as save_alert_state,
     event_key,
-    summary_key,
+    report_key,
     failure_key,
     is_new as alert_is_new,
     mark_sent as mark_alert_sent,
+    enqueue_alert,
+    outbox_enabled,
 )
 
 IST = ZoneInfo("Asia/Kolkata")
@@ -350,8 +352,8 @@ def run_daily_scan():
     # --------------------------------------------------------------
     # DEDUP: the scanner runs every 15 minutes, but a breakout/shakeout
     # that happened earlier in the session is still "today's event" on
-    # every later scan.  Announce each event once per IST session; the
-    # registry is restored from the Actions cache by the workflow.
+    # every later scan. Workflow mode queues each event for the serialized
+    # notification job; local mode uses the registry below directly.
     # --------------------------------------------------------------
     alert_registry = load_alert_state()
     new_alerts_sent = 0
@@ -363,6 +365,12 @@ def run_daily_scan():
             print(f"DEDUP: already sent {k}")
             return False
         print(msg)
+        if outbox_enabled():
+            # The notification job owns the shared registry and Telegram send.
+            if enqueue_alert(k, msg):
+                new_alerts_sent += 1
+                return True
+            return False
         ok = send_telegram_message(bot_token, chat_id, msg)
         if ok:
             mark_alert_sent(alert_registry, k)
@@ -569,10 +577,9 @@ def run_daily_scan():
     recent_msg = format_recent_reversals_fired(recent_reversals_fired)
 
     full_msg = header + "\n" + watchlist_msg + "\n\n" + recent_msg + stale_note
-    # The header contains live counts that change every run; key the report
-    # on its actual content so an unchanged watchlist is not re-sent 25x/day.
-    send_once("summary", {}, full_msg,
-              key=summary_key(watchlist_msg, recent_msg, stale_note))
+    # Send one summary per IST day across both scanner workflows. Live
+    # counts/prices may change between scans, but must not create another report.
+    send_once("summary", {}, full_msg, key=report_key("daily"))
 
     if breakout_today:
         for tr in breakout_today:
