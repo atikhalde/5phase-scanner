@@ -19,8 +19,9 @@ Modes:
   --mode digest     open book + closed scorecard (0 API calls)
 
 Isolation: reads universe + history via daily_scanner helpers (Dhan primary,
-yfinance fallback). Writes ONLY pullback_5phase_state.json (+ shared
-.alert-state dedup registry via alert_state.py).
+yfinance fallback). Writes ONLY pullback_5phase_state.json plus an optional
+.alert-state alert outbox; the shared dedup registry is owned by the
+notification job (or the local direct-send registry).
 """
 
 from __future__ import annotations
@@ -42,6 +43,8 @@ from alert_state import (
     event_key,
     is_new as alert_is_new,
     mark_sent as mark_alert_sent,
+    enqueue_alert,
+    outbox_enabled,
 )
 from daily_scanner import (
     get_history_dual_api,
@@ -233,10 +236,14 @@ def discover_trades(symbols: list[str], params: PullbackParams,
     return candidates, frames
 
 
-def _send(bot_token, chat_id, msg: str, dry_run: bool) -> bool:
+def _send(bot_token, chat_id, msg: str, dry_run: bool, alert_key: str | None = None) -> bool:
     if dry_run:
         print("[DRY-RUN] " + msg)
         return True
+    if outbox_enabled():
+        if not alert_key:
+            raise ValueError("an alert key is required when queueing pullback alerts")
+        return enqueue_alert(alert_key, msg)
     return send_telegram_message(bot_token, chat_id, msg)
 
 
@@ -277,7 +284,7 @@ def run_intraday(params: PullbackParams, symbols: list[str], dry_run: bool,
             print(f"DEDUP: already sent {key}")
             continue
         msg = format_pullback_forming(msg_trade, tr.symbol)
-        ok = _send(bot_token, chat_id, msg, dry_run)
+        ok = _send(bot_token, chat_id, msg, dry_run, alert_key=key)
         if ok:
             mark_alert_sent(registry, key)
             sent += 1
@@ -311,7 +318,7 @@ def run_postclose(params: PullbackParams, symbols: list[str], dry_run: bool,
                                              "entry_session": tr.entry_session}, tr.symbol)
         if alert_is_new(registry, key):
             msg = format_pullback_confirm(rec, tr.symbol)
-            if _send(bot_token, chat_id, msg, dry_run):
+            if _send(bot_token, chat_id, msg, dry_run, alert_key=key):
                 mark_alert_sent(registry, key)
                 sent += 1
         else:
@@ -364,7 +371,7 @@ def run_postclose(params: PullbackParams, symbols: list[str], dry_run: bool,
                                                   "exit_session": walk["exit_session"]}, sym)
                 if alert_is_new(registry, key):
                     msg = format_pullback_exit({**rec, "exit_reason": "tp1"}, sym)
-                    if _send(bot_token, chat_id, msg, dry_run):
+                    if _send(bot_token, chat_id, msg, dry_run, alert_key=key):
                         mark_alert_sent(registry, key)
                         sent += 1
             closed_rec = dict(rec)
@@ -382,7 +389,7 @@ def run_postclose(params: PullbackParams, symbols: list[str], dry_run: bool,
                                               "exit_session": walk["exit_session"]}, sym)
             if alert_is_new(registry, key):
                 msg = format_pullback_exit(closed_rec, sym)
-                if _send(bot_token, chat_id, msg, dry_run):
+                if _send(bot_token, chat_id, msg, dry_run, alert_key=key):
                     mark_alert_sent(registry, key)
                     sent += 1
             continue
@@ -396,7 +403,7 @@ def run_postclose(params: PullbackParams, symbols: list[str], dry_run: bool,
                                               "exit_session": ist_today().isoformat()}, sym)
             if alert_is_new(registry, key):
                 msg = format_pullback_exit({**rec, "exit_reason": "tp1"}, sym)
-                if _send(bot_token, chat_id, msg, dry_run):
+                if _send(bot_token, chat_id, msg, dry_run, alert_key=key):
                     mark_alert_sent(registry, key)
                     sent += 1
         # Chandelier risk-free: highest high - 3.8*ATR above entry after +2R
@@ -413,7 +420,7 @@ def run_postclose(params: PullbackParams, symbols: list[str], dry_run: bool,
                                                       "exit_session": ist_today().isoformat()}, sym)
                     if alert_is_new(registry, key):
                         msg = format_pullback_exit({**rec, "exit_reason": "risk_free"}, sym)
-                        if _send(bot_token, chat_id, msg, dry_run):
+                        if _send(bot_token, chat_id, msg, dry_run, alert_key=key):
                             mark_alert_sent(registry, key)
                             sent += 1
         still_open.append(rec)

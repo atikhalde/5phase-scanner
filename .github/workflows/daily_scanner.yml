@@ -14,7 +14,7 @@ on:
 
 # Only one scan at a time. A 500-symbol scan takes ~7 min. We no longer cancel
 # in-progress runs: a duplicate trigger is handled by the slot gate below, so
-# the first scan is allowed to finish and save its alert-dedup state.
+# the first scan is allowed to finish and save its alert outbox.
 concurrency:
   group: daily-scan
   cancel-in-progress: false
@@ -82,19 +82,9 @@ jobs:
             echo "::notice::A daily scan already succeeded in this 15-min slot; skipping duplicate."
           fi
 
-      - name: Prepare alert state directory
+      - name: Prepare alert outbox directory
         if: steps.offhours.outputs.skip != 'true' && steps.duplicate.outputs.skip != 'true'
         run: mkdir -p .alert-state
-
-      - name: Restore sent-alert registry
-        id: alert_cache
-        if: steps.offhours.outputs.skip != 'true' && steps.duplicate.outputs.skip != 'true'
-        uses: actions/cache/restore@v4
-        with:
-          path: .alert-state
-          key: alerts-${{ steps.ctx.outputs.ist_date }}-daily-${{ github.run_id }}
-          restore-keys: |
-            alerts-${{ steps.ctx.outputs.ist_date }}-
 
       - name: Run daily scanner
         if: steps.offhours.outputs.skip != 'true' && steps.duplicate.outputs.skip != 'true'
@@ -104,8 +94,9 @@ jobs:
           # Dhan is the PRIMARY data source; yfinance is the fallback.
           DHAN_CLIENT_ID: ${{ secrets.DHAN_CLIENT_ID }}
           DHAN_ACCESS_TOKEN: ${{ secrets.DHAN_ACCESS_TOKEN }}
-          # Shared with full_scanner.yml so EOD scans do not re-send alerts
-          # that the intraday scan already announced today.
+          # Scan phase only queues messages. The notify job owns Telegram and
+          # the shared registry, so parallel scans cannot overwrite each other.
+          ALERT_OUTBOX: .alert-state/outbox.json
           ALERT_STATE_FILE: .alert-state/sent_alerts.json
           ALERT_DEDUP: '1'
         run: |
@@ -124,9 +115,78 @@ jobs:
             shake_green_today_*.csv
           if-no-files-found: ignore
 
-      - name: Save sent-alert registry
+      - name: Upload alert outbox
         if: always() && steps.offhours.outputs.skip != 'true' && steps.duplicate.outputs.skip != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: daily-alert-outbox-${{ github.run_id }}
+          path: .alert-state/outbox.json
+          include-hidden-files: true
+          if-no-files-found: ignore
+
+  # All scanner workflows use this same group. Scans remain parallel, but only
+  # one notification job can restore/update the registry and send at a time.
+  notify:
+    needs: scan
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: telegram-alert-delivery
+      cancel-in-progress: false
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install Telegram sender dependency
+        run: pip install 'requests==2.32.3'
+
+      - name: Compute IST session context
+        id: ctx
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          from datetime import datetime
+          from zoneinfo import ZoneInfo
+          print(f"ist_date={datetime.now(ZoneInfo('Asia/Kolkata')).date().isoformat()}")
+          PY
+
+      - name: Download alert outbox
+        id: inbox
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: daily-alert-outbox-${{ github.run_id }}
+          path: alert-inbox
+
+      - name: Restore sent-alert registry
+        id: restore
+        if: steps.inbox.outcome == 'success'
+        uses: actions/cache/restore@v4
+        with:
+          path: .alert-state
+          key: alerts-${{ steps.ctx.outputs.ist_date }}-notify-${{ github.run_id }}
+          restore-keys: |
+            alerts-${{ steps.ctx.outputs.ist_date }}-
+
+      - name: Deliver queued alerts
+        id: deliver
+        if: always() && steps.inbox.outcome == 'success' && steps.restore.outcome == 'success'
+        env:
+          ALERT_INBOX: alert-inbox/outbox.json
+          ALERT_STATE_FILE: .alert-state/sent_alerts.json
+          ALERT_DEDUP: '1'
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python alert_sender.py
+
+      - name: Save sent-alert registry
+        if: always() && steps.inbox.outcome == 'success' && steps.restore.outcome == 'success' && steps.deliver.outcome == 'success'
         uses: actions/cache/save@v4
         with:
           path: .alert-state
-          key: ${{ steps.alert_cache.outputs.cache-primary-key }}
+          key: alerts-${{ steps.ctx.outputs.ist_date }}-notify-${{ github.run_id }}

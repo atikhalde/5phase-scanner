@@ -16,3 +16,4 @@ nse_eq_universe.csv
 pullback_5phase_trades.csv
 pullback_5phase_trades.meta.json
 pullback_5phase_report.pdf
+alert-inbox/
