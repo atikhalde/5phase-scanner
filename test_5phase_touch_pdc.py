@@ -15,6 +15,7 @@ Synthetic fixture (verified against scanner._is_phase3_breakout_bar):
   Entry 109, swing low 103 -> SL 102.95, risk 5.55% (inside the 5-12% band).
 """
 
+from dataclasses import replace
 from pathlib import Path
 
 import pandas as pd
@@ -487,8 +488,10 @@ def test_cli_bare_run_defaults_to_edge_preset(tmp_path):
     assert meta_d["params"]["min_wait_days"] == 8
     assert meta_d["params"]["trail_mode"] == "none"
     assert meta_d["params"]["max_hold_days"] == 10
-    # Fixture enters at wait=2 -> rejected by the edge preset's min-wait.
-    assert meta_d["funnel"].get("wait_below_min") == 1
+    assert meta_d["params"]["max_risk_pct"] == 11.0
+    assert meta_d["params"]["max_dry90"] == 30
+    # Fixture Dry90 (~45) -> rejected by the edge preset's Dry90<=30 cap.
+    assert meta_d["funnel"].get("dry90_above_max") == 1
     assert meta_d["summary"]["total_trades"] == 0
 
 
@@ -507,7 +510,8 @@ def test_preset_values():
     assert e.require_both_ema_touch is False and e.require_rally_by_entry is True
     assert e.min_wait_days == 8 and e.max_wait_days == 10
     assert e.sl_buffer_pct == 0.5 and e.trail_mode == "none" and e.max_hold_days == 10
-    assert e.min_risk_pct == 5.0 and e.max_risk_pct == 12.0  # unchanged bands
+    assert e.min_risk_pct == 5.0 and e.max_risk_pct == 11.0  # reduced-risk band
+    assert e.max_dry90 == 30 and d.max_dry90 is None
 
     assert params_from_preset().preset_name == "edge"  # bare CLI/workflow default
 
@@ -559,10 +563,15 @@ def test_edge_preset_late_touch_trade():
                 (112.0, 114.0, 104.0, 111.0, 50_000.0),
                 (112.0, 116.0, 111.5, 115.0, 50_000.0)])
     tail = [(115.0 + i, 117.0 + i, 114.5 + i, 116.0 + i, 50_000.0) for i in range(12)]
-    trades, funnel = _run(_make_daily(after=after, tail=tail), params_from_preset("edge"))
+    # Fixture Dry90 (~45) exceeds the edge preset's Dry90<=30 cap -> rejected.
+    trades0, funnel0 = _run(_make_daily(after=after, tail=tail), params_from_preset("edge"))
+    assert trades0 == [] and funnel0.get("dry90_above_max") == 1
+    # Lift only the Dry90 cap to exercise the wait-window/SL/trail behaviour.
+    trades, funnel = _run(_make_daily(after=after, tail=tail),
+                          replace(params_from_preset("edge"), max_dry90=None))
     assert len(trades) == 1
     tr = trades[0]
     assert tr.wait_days == 9 and tr.entry_price == 115.0
     assert tr.sl_price == 103.45  # swing low 104 with the edge preset's 0.5% buffer
-    assert 5.0 <= tr.risk_pct <= 12.0
+    assert 5.0 <= tr.risk_pct <= 11.0
     assert tr.outcome == "TIME_EXIT" and tr.hold_days == 10  # no trail, 10-session cap

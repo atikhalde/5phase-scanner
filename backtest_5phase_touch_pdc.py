@@ -138,6 +138,7 @@ class TouchPdcParams:
 
     # Stage-1: 5-phase Phase1+2+3 breakout (scanner.py parity)
     dry_thresh: int = 8
+    max_dry90: Optional[int] = None     # reject breakouts with Dry90 above this (edge preset: 30)
     vol_break: float = 1.5
     require_rally_by_entry: bool = False  # causal Phase-4a gate (see module doc)
     rally_mult: float = 1.01
@@ -178,11 +179,13 @@ def params_from_preset(preset: str = "edge") -> TouchPdcParams:
 
     ``edge`` (the CLI and workflow default): winner of ``optimize_5phase_touch_pdc.py`` (183 configurations;
     the only family positive on BOTH IS (<2024) and OOS (>=2024) halves with
-    n>=60). Either-EMA (EMA9-or-EMA15) touch, causal rally-by-entry gate,
-    entry wait restricted to 8-10 bars, wide swing-low SL (-0.5% initial
-    buffer; trail disabled so the trail re-anchor buffer never applies),
-    no EMA trail, 10-session hold. 5Y full-universe validation:
-    128 closed, +2.83% avg net, PF 2.03 (IS +4.20% / OOS +1.73%).
+    n>=60), refined by ``optimize_5phase_edge_risk.py`` (winner-trait +
+    reduced-risk study). Either-EMA (EMA9-or-EMA15) touch, causal
+    rally-by-entry gate, entry wait restricted to 8-10 bars, Dry90<=30,
+    risk band 5-11%, wide swing-low SL (-0.5% initial buffer; trail
+    disabled so the trail re-anchor buffer never applies), no EMA trail,
+    10-session hold. 5Y full-universe validation (b511_dry90_le30):
+    86 closed, +3.87% avg net, PF 2.61 (IS +5.30% / OOS +2.73%).
     Selected on 2021-2026 data — expect shrinkage; confirm on fresh data.
     """
     name = str(preset or "edge").strip().lower()
@@ -195,6 +198,9 @@ def params_from_preset(preset: str = "edge") -> TouchPdcParams:
             require_rally_by_entry=True,
             min_wait_days=8,
             max_wait_days=10,
+            max_dry90=30,
+            min_risk_pct=5.0,
+            max_risk_pct=11.0,
             sl_buffer_pct=0.5,
             trail_mode="none",
             max_hold_days=10,
@@ -581,6 +587,11 @@ def backtest_symbol_5phase_touch_pdc(
             continue
         _bump(funnel, "breakouts")
 
+        if p.max_dry90 is not None:
+            _dv = bo.get("dry90")
+            if _dv is not None and int(_dv) > int(p.max_dry90):
+                _bump(funnel, "dry90_above_max")
+                continue
         if p.min_price > 0 and closes[g] < p.min_price:
             _bump(funnel, "signal_price_low")
             continue
@@ -1053,6 +1064,8 @@ def _rules_text(meta: Dict[str, Any]) -> str:
     p = meta.get("params", {})
     rally = "ON (causal, by entry)" if p.get("require_rally_by_entry") else "OFF"
     both = "BOTH EMA9+EMA15" if p.get("require_both_ema_touch", True) else "EMA9 or EMA15"
+    dry_txt = f"Dry90(prev)>={p.get('dry_thresh', 8)}" + (
+        f",<={p['max_dry90']}" if p.get("max_dry90") is not None else "")
     min_wait = int(p.get("min_wait_days", 0) or 0)
     window = (f"only entries at wait {min_wait}-{p.get('max_wait_days', 10)}d" if min_wait
               else f"within {p.get('max_wait_days', 10)} session(s) of breakout")
@@ -1062,7 +1075,7 @@ def _rules_text(meta: Dict[str, Any]) -> str:
     dows = ",".join(p.get("allowed_breakout_dows") or []) or "all weekdays"
     return (
         "Signal : 5-phase Phase1 anchor (max High 90-180d, unbroken by close 90d) "
-        f"+ Dry90(prev)>={p.get('dry_thresh', 8)} + Close>Anchor, "
+        f"+ {dry_txt} + Close>Anchor, "
         f"VolRatio>{p.get('vol_break', 1.5)}, Close>EMA50 | rally-by-entry: {rally}\n"
         f"Touch  : Low pierces {both}; {window}\n"
         "Entry  : next candle closes > EMA9 and > prior close (PDC), filled at its close\n"
@@ -1371,13 +1384,14 @@ def _render_funnel_page(pdf, meta, page_num, total_pages):
     f = meta.get("funnel", {}) or {}
     p = meta.get("params", {})
     wait = p.get("max_wait_days", 10)
-    sig_rej = f.get("signal_le_min_price", 0) + f.get("signal_price_low", 0) + f.get("signal_price_high", 0)
+    sig_rej = (f.get("signal_le_min_price", 0) + f.get("signal_price_low", 0)
+               + f.get("signal_price_high", 0) + f.get("dry90_above_max", 0))
     entry_rej = f.get("entry_price_low", 0) + f.get("entry_price_high", 0) + f.get("bad_entry", 0)
     risk_rej = f.get("risk_below_min", 0) + f.get("risk_above_max", 0) + f.get("bad_sl", 0)
     rally_rej = f.get("rally_fail", 0)
     stages = [
         ("Phase-3 breakouts (Stage-1)", f.get("breakouts", 0)),
-        (f"After signal-price gates (rejected {sig_rej})", f.get("breakouts", 0) - sig_rej),
+        (f"After signal-price/Dry90 gates (rejected {sig_rej})", f.get("breakouts", 0) - sig_rej),
         (f"{'Both-EMA' if p.get('require_both_ema_touch', True) else 'Either-EMA'} touch within {wait}d (rejected no-touch {f.get('no_touch', 0)})", f.get("touch", 0)),
         (f"Touch with a PDC candle left (rejected edge-touch {f.get('touch_no_room_for_pdc', 0)})",
          f.get("touch", 0) - f.get("touch_no_room_for_pdc", 0)),
@@ -1867,6 +1881,8 @@ def _parse_args(argv=None):
                          "default = flag-and-pole touch_pdc parity; "
                          "see params_from_preset / optimize_5phase_touch_pdc.py)")
     ap.add_argument("--dry-thresh", type=int, default=None)
+    ap.add_argument("--max-dry90", type=int, default=None,
+                    help="Reject breakouts with Dry90 above this (edge preset: 30)")
     ap.add_argument("--vol-break", type=float, default=None)
     ap.add_argument("--require-rally-by-entry", dest="require_rally_by_entry",
                     action=argparse.BooleanOptionalAction, default=None,
@@ -1923,7 +1939,7 @@ def main(argv=None) -> int:
     params = params_from_preset(args.preset)
     _overrides: Dict[str, Any] = {}
     for _attr, _cast in [
-        ("dry_thresh", int), ("vol_break", float), ("ema_fast", int), ("ema_slow", int),
+        ("dry_thresh", int), ("max_dry90", int), ("vol_break", float), ("ema_fast", int), ("ema_slow", int),
         ("max_wait_days", int), ("min_wait_days", int), ("ema_touch_tolerance_pct", float),
         ("min_entry_price", float), ("max_entry_price", float), ("min_signal_price", float),
         ("sl_buffer_pct", float), ("min_risk_pct", float), ("max_risk_pct", float),
