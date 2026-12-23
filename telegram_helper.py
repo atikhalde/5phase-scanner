@@ -180,6 +180,19 @@ def _pb_d(v):
     return v.strftime('%Y-%m-%d') if hasattr(v, 'strftime') else str(v)[:10]
 
 
+def _pb_pillars(trade):
+    """Optional weekly-V2 pillar line (52W + breadth) when the scan recorded it."""
+    parts = []
+    if trade.get('level_52w'):
+        parts.append(f"52W {trade.get('level_52w')} (is_52w={trade.get('is_52w')})")
+    if trade.get('market_breadth_pct') is not None:
+        parts.append(f"Breadth {float(trade.get('market_breadth_pct')):.1f}% >EMA50")
+    rally = (f"Rally confirmed by entry" if trade.get('rally_confirmed') == 'yes'
+             else "No Phase-4a rally rule (weekly V2)")
+    parts.append(rally)
+    return " | ".join(parts)
+
+
 def format_pullback_forming(trade, ticker):
     """Intraday forming turn (pre-close, while entry still fillable)."""
     brk = _pb_d(trade.get('breakout_session'))
@@ -192,7 +205,7 @@ def format_pullback_forming(trade, ticker):
         f"Breakout: {brk} @ {trade.get('brk_close')} (Anchor {trade.get('anchor_high')} on {trade.get('anchor_date')}, {trade.get('days_since')}d, Dry90 {trade.get('dry90')})\n"
         f"Turn: {ent} (candle +{trade.get('candle_num')}) @ {trade.get('entry')} | CLV {trade.get('turn_clv')} | PB_Vol {trade.get('pb_vol_ratio')}x | Turn_Vol {trade.get('turn_vol_ratio')}x\n"
         f"Plan: SL {trade.get('stop')} (-{trade.get('risk_pct')}%) | 35% @ {tp1_s} (+1.40R) | 65% Chandelier High-3.8xATR\n"
-        f"Rally confirmed by entry | ATR% {trade.get('atr_pct')}% | Confirm at close"
+        f"{_pb_pillars(trade)} | ATR% {trade.get('atr_pct')}% | Confirm at close"
     )
 
 
@@ -207,6 +220,7 @@ def format_pullback_confirm(trade, ticker):
         f"Breakout: {_pb_d(trade.get('breakout_session'))} @ {trade.get('brk_close')} (Anchor {trade.get('anchor_high')}, Dry90 {trade.get('dry90')})\n"
         f"Entry: {ent} (candle +{trade.get('candle_num')}) @ {trade.get('entry')} | CLV {trade.get('turn_clv')}\n"
         f"Plan: SL {trade.get('stop')} (-{trade.get('risk_pct')}%) | 35% @ {tp1_s} (+1.40R) | 65% Chandelier High-3.8xATR\n"
+        f"{_pb_pillars(trade)}\n"
         f"Qty (Rs1L): {trade.get('qty')} | Risk Rs {trade.get('risk_rs', '-')}"
     )
 
@@ -224,6 +238,20 @@ def format_pullback_exit(trade, ticker):
         return (
             f"🔒 *PULLBACK RUNNER RISK-FREE* `{ticker}`\n"
             f"Entry {trade.get('entry')} | Chandelier SL ratcheted to {trade.get('cur_stop')} (above entry)"
+        )
+    if reason == 'tp1_live':
+        # Intraday heads-up only (weekly parity): the book is unchanged until
+        # the postclose pass confirms TP1 on the completed bar.
+        return (
+            f"🎯 *PULLBACK TP1 FORMING* `{ticker}`\n"
+            f"Entry {trade.get('entry')} on {trade.get('entry_session')} | TP1 {trade.get('tp1_price')} (+1.40R) touched today\n"
+            f"35% bankable if the close holds | 65% runner SL -> {trade.get('cur_stop')} (-0.50R) at postclose confirm"
+        )
+    if reason == 'sl_live':
+        return (
+            f"🛑 *PULLBACK SL FORMING* `{ticker}`\n"
+            f"Entry {trade.get('entry')} on {trade.get('entry_session')} | today's low touched SL {trade.get('cur_stop')}\n"
+            f"Exit is confirmed at postclose on the completed bar unless price reclaims the SL"
         )
     net = trade.get('net_pct')
     net_s = f"{float(net):+.2f}%" if net is not None else "-"
