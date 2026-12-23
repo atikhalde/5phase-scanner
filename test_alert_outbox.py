@@ -117,7 +117,10 @@ def test_repeated_scanner_outboxes_deliver_only_unique_events():
             os.environ["ALERT_DEDUP"] = "1"
             os.environ["TELEGRAM_BOT_TOKEN"] = "test-token"
             os.environ["TELEGRAM_CHAT_ID"] = "test-chat"
-            today = str(pd.Timestamp.today().date())
+            # Fixture must end on the IST session date: daily_scanner compares
+            # event bars against ist_today(), so a UTC date breaks the test
+            # whenever IST is already on the next calendar day.
+            today = str(daily_scanner.ist_today())
             df = make_shake_green_df(i_off=17, last="green", end_date=today)
 
             # No Telegram sender is called in scan phase. The same event and
