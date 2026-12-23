@@ -170,13 +170,13 @@ class TouchPdcParams:
 PRESET_CHOICES = ("default", "edge")
 
 
-def params_from_preset(preset: str = "default") -> TouchPdcParams:
+def params_from_preset(preset: str = "edge") -> TouchPdcParams:
     """Named parameter presets.
 
     ``default``: the flag-and-pole touch_pdc behaviour (both-EMA touch,
     wait<=10, swing SL -0.02%, EMA9 trail, 5d hold, risk 5-12%).
 
-    ``edge``: winner of ``optimize_5phase_touch_pdc.py`` (183 configurations;
+    ``edge`` (the CLI and workflow default): winner of ``optimize_5phase_touch_pdc.py`` (183 configurations;
     the only family positive on BOTH IS (<2024) and OOS (>=2024) halves with
     n>=60). Either-EMA (EMA9-or-EMA15) touch, causal rally-by-entry gate,
     entry wait restricted to 8-10 bars, wide swing-low SL (-0.5% initial
@@ -185,7 +185,7 @@ def params_from_preset(preset: str = "default") -> TouchPdcParams:
     128 closed, +2.83% avg net, PF 2.03 (IS +4.20% / OOS +1.73%).
     Selected on 2021-2026 data — expect shrinkage; confirm on fresh data.
     """
-    name = str(preset or "default").strip().lower()
+    name = str(preset or "edge").strip().lower()
     if name == "default":
         return TouchPdcParams(preset_name="default")
     if name == "edge":
@@ -1053,16 +1053,22 @@ def _rules_text(meta: Dict[str, Any]) -> str:
     p = meta.get("params", {})
     rally = "ON (causal, by entry)" if p.get("require_rally_by_entry") else "OFF"
     both = "BOTH EMA9+EMA15" if p.get("require_both_ema_touch", True) else "EMA9 or EMA15"
+    min_wait = int(p.get("min_wait_days", 0) or 0)
+    window = (f"only entries at wait {min_wait}-{p.get('max_wait_days', 10)}d" if min_wait
+              else f"within {p.get('max_wait_days', 10)} session(s) of breakout")
+    trail = {"ema9": "EMA9-break trail", "ema15": "EMA15-break trail",
+             "none": "no trail (static SL only)"}.get(
+                 str(p.get("trail_mode", "ema9")), "EMA9-break trail")
     dows = ",".join(p.get("allowed_breakout_dows") or []) or "all weekdays"
     return (
         "Signal : 5-phase Phase1 anchor (max High 90-180d, unbroken by close 90d) "
         f"+ Dry90(prev)>={p.get('dry_thresh', 8)} + Close>Anchor, "
         f"VolRatio>{p.get('vol_break', 1.5)}, Close>EMA50 | rally-by-entry: {rally}\n"
-        f"Touch  : Low pierces {both} within {p.get('max_wait_days', 10)} session(s) of breakout\n"
+        f"Touch  : Low pierces {both}; {window}\n"
         "Entry  : next candle closes > EMA9 and > prior close (PDC), filled at its close\n"
         f"Stops  : swing-low (signal+1..entry) -{p.get('sl_buffer_pct', 0.02)}% floored to 0.05 tick; "
         f"risk band {p.get('min_risk_pct', 5)}-{p.get('max_risk_pct', 12)}%; "
-        f"EMA9-break trail; {p.get('max_hold_days', 5)}d hold cap; "
+        f"{trail}; {p.get('max_hold_days', 5)}d hold cap; "
         f"cost {p.get('round_trip_cost_pct', 0.25)}% round-trip\n"
         f"Bands  : signal close > ₹{p.get('min_signal_price', 100)}, "
         f"entry ₹{p.get('min_entry_price', 100)}-{p.get('max_entry_price', 2000)}, "
@@ -1372,7 +1378,7 @@ def _render_funnel_page(pdf, meta, page_num, total_pages):
     stages = [
         ("Phase-3 breakouts (Stage-1)", f.get("breakouts", 0)),
         (f"After signal-price gates (rejected {sig_rej})", f.get("breakouts", 0) - sig_rej),
-        (f"Both-EMA touch within {wait}d (rejected no-touch {f.get('no_touch', 0)})", f.get("touch", 0)),
+        (f"{'Both-EMA' if p.get('require_both_ema_touch', True) else 'Either-EMA'} touch within {wait}d (rejected no-touch {f.get('no_touch', 0)})", f.get("touch", 0)),
         (f"Touch with a PDC candle left (rejected edge-touch {f.get('touch_no_room_for_pdc', 0)})",
          f.get("touch", 0) - f.get("touch_no_room_for_pdc", 0)),
         (f"PDC pass: next close >EMA9 & >PDC (rejected {f.get('pdc_fail', 0)})", f.get("pdc_pass", 0)),
@@ -1401,8 +1407,8 @@ def _render_funnel_page(pdf, meta, page_num, total_pages):
     ax.axis("off")
     _styled_table(ax, rows, ["Stage", "Surviving", "% of breakouts", "% of previous stage"])
     fig.text(0.04, 0.16,
-             "Reading: the dominant leak is usually 'no both-EMA touch' — after a strong "
-             "5-phase impulse the\nLow rarely reaches EMA15 within the window. Widen with "
+             "Reading: the dominant leak is usually 'no EMA touch' — after a strong "
+             "5-phase impulse the\nLow rarely reaches the EMA(s) within the window. Widen with "
              "--max-wait-days or --no-require-both-ema-touch\n(see the parameter-sweep page), "
              "or require the causal rally gate to raise touch quality.",
              fontsize=9, color="#475569", va="top")
@@ -1856,9 +1862,10 @@ def _parse_args(argv=None):
     ap.add_argument("--max-symbols", type=int, default=0, help="Cap symbols scanned (0 = all; debug)")
 
     # All rule knobs default to None = "keep the preset's value"; explicit flags override.
-    ap.add_argument("--preset", type=str, default="default", choices=list(PRESET_CHOICES),
-                    help="Parameter preset: default = touch_pdc parity; edge = optimization-study "
-                         "winner (see params_from_preset / optimize_5phase_touch_pdc.py)")
+    ap.add_argument("--preset", type=str, default="edge", choices=list(PRESET_CHOICES),
+                    help="Parameter preset (default: edge = optimization-study winner; "
+                         "default = flag-and-pole touch_pdc parity; "
+                         "see params_from_preset / optimize_5phase_touch_pdc.py)")
     ap.add_argument("--dry-thresh", type=int, default=None)
     ap.add_argument("--vol-break", type=float, default=None)
     ap.add_argument("--require-rally-by-entry", dest="require_rally_by_entry",
@@ -1876,7 +1883,7 @@ def _parse_args(argv=None):
     ap.add_argument("--ema-touch-tolerance-pct", type=float, default=None)
     ap.add_argument("--require-both-ema-touch", dest="require_both_ema_touch",
                     action=argparse.BooleanOptionalAction, default=None,
-                    help="Touch must pierce BOTH EMAs (default preset) vs EMA9-or-EMA15 (edge)")
+                    help="Touch must pierce BOTH EMAs (parity preset) vs EMA9-or-EMA15 (edge)")
     ap.add_argument("--trail-mode", type=str, default=None, choices=["ema9", "ema15", "none"],
                     help="Trail re-anchor EMA (edge preset: none = static SL only)")
     ap.add_argument("--min-entry-price", type=float, default=None)

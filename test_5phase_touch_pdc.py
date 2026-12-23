@@ -408,6 +408,7 @@ def test_cli_data_dir_end_to_end(tmp_path):
     out_csv = tmp_path / "out" / "trades.csv"
     rc = main([
         "--data-dir", str(data_dir),
+        "--preset", "default",
         "--start", "2023-01-01",
         "--out-csv", str(out_csv),
         "--out-pdf", str(tmp_path / "out" / "report.pdf"),
@@ -429,6 +430,7 @@ def test_cli_data_dir_end_to_end(tmp_path):
     assert meta_d["horizons"]["forward_d"] == [3, 5, 10, 15]
     assert [r["horizon_d"] for r in meta_d["hold_cap_sweep"]] == [3, 5, 10, 15, 30, 50, 60]
     assert meta_d["params"]["max_wait_days"] == 10
+    assert meta_d["params"]["preset_name"] == "default"
 
     pdf = tmp_path / "out" / "report.pdf"
     assert pdf.exists() and pdf.stat().st_size > 1000
@@ -458,9 +460,36 @@ def test_workflow_file_wiring():
         wf = yaml.safe_load(text)
         assert "backtest_5phase_touch_pdc.yml" in str(wf["name"]).lower() or True
         inputs = wf[True]["workflow_dispatch"]["inputs"] if True in wf else wf["on"]["workflow_dispatch"]["inputs"]
-        assert {"years", "symbols", "require_rally_by_entry"} <= set(inputs)
+        assert {"years", "symbols", "require_rally_by_entry", "preset"} <= set(inputs)
+        assert inputs["preset"]["default"] == "edge"
     except ImportError:
         pass
+
+
+def test_cli_bare_run_defaults_to_edge_preset(tmp_path):
+    # No --preset flag: the CLI default is the optimization-study winner.
+    data_dir = tmp_path / "daily"
+    data_dir.mkdir()
+    _make_daily().to_csv(data_dir / "TESTLTD.csv", index=False)
+    out_csv = tmp_path / "out" / "trades.csv"
+    rc = main([
+        "--data-dir", str(data_dir),
+        "--start", "2023-01-01",
+        "--no-sweep",
+        "--out-csv", str(out_csv),
+        "--out-pdf", str(tmp_path / "out" / "report.pdf"),
+        "--out-md", str(tmp_path / "out" / "horizon.md"),
+    ])
+    assert rc == 0
+    import json as _json
+    meta_d = _json.loads(out_csv.with_name("trades.meta.json").read_text())
+    assert meta_d["params"]["preset_name"] == "edge"
+    assert meta_d["params"]["min_wait_days"] == 8
+    assert meta_d["params"]["trail_mode"] == "none"
+    assert meta_d["params"]["max_hold_days"] == 10
+    # Fixture enters at wait=2 -> rejected by the edge preset's min-wait.
+    assert meta_d["funnel"].get("wait_below_min") == 1
+    assert meta_d["summary"]["total_trades"] == 0
 
 
 # --------------------------------------------------------------------------- #
@@ -479,6 +508,8 @@ def test_preset_values():
     assert e.min_wait_days == 8 and e.max_wait_days == 10
     assert e.sl_buffer_pct == 0.5 and e.trail_mode == "none" and e.max_hold_days == 10
     assert e.min_risk_pct == 5.0 and e.max_risk_pct == 12.0  # unchanged bands
+
+    assert params_from_preset().preset_name == "edge"  # bare CLI/workflow default
 
     with pytest.raises(ValueError):
         params_from_preset("bogus")

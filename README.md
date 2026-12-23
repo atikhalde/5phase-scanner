@@ -260,9 +260,10 @@ python -m pytest test_5phase_touch_pdc.py -q
 #### Parameter presets: `default` vs `edge` (optimization study)
 
 `--preset` selects a named rule set (any explicit flag overrides the preset;
-the workflow exposes it as the **preset** input, default `default`):
+**both the CLI flag and the workflow input default to `edge`** — pass
+`--preset default` for the flag-and-pole parity rules):
 
-| Knob | `default` (touch_pdc parity) | `edge` (study winner) |
+| Knob | `default` (touch_pdc parity) | `edge` (study winner, default) |
 | :--- | :--- | :--- |
 | EMA touch | **both** EMA9 + EMA15 pierced | **either** EMA9 or EMA15 |
 | Entry wait (breakout→entry) | 0–10 bars | **8–10 bars only** (`--min-wait-days 8`) |
@@ -364,7 +365,7 @@ Tests: `python3 test_alert_dedup.py` (21 checks), `python3 test_alert_outbox.py`
 - `test_shake_green_alert.py` — tests for the Shake-Low → Green Next Day add-on
 - `test_pullback_5phase.py` — tests for the 5-phase pullback hybrid
 - `test_pullback_live_scanner.py` — tests for the live-scanner upgrade (52W/breadth pillars, causal book walker, forming gate, stubbed postclose)
-- `backtest_5phase_touch_pdc.py` — 5-phase breakout + EMA9/EMA15 touch + PDC backtest (flag-and-pole gap_touch_pdc port with the gap signal swapped for Phase1–3); `--preset default|edge` (edge = optimization-study winner: either-EMA touch, wait 8–10, rally gate, wide SL, no trail, hold 10)
+- `backtest_5phase_touch_pdc.py` — 5-phase breakout + EMA9/EMA15 touch + PDC backtest (flag-and-pole gap_touch_pdc port with the gap signal swapped for Phase1–3); `--preset edge|default` (edge = optimization-study winner and the default: either-EMA touch, wait 8–10, rally gate, wide SL, no trail, hold 10; default = flag-and-pole parity)
 - `optimize_5phase_touch_pdc.py` — one-factor-at-a-time + combo-grid optimization study over entry/touch/wait/rally/SL/trail/hold/risk/filters with IS-OOS qualification (writes `output/backtest/5phase_touch_pdc_optimization.{md,json}`)
 - `test_5phase_touch_pdc.py` — offline tests for the touch+PDC engine (signal gates, PDC, SL/trail exits, summary, CLI/PDF end-to-end, workflow wiring)
 - `backtest_5y.py` — 5Y backtest + PDF
