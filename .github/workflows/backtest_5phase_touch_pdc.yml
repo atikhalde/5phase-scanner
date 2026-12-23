@@ -37,9 +37,9 @@ on:
         default: false
         type: boolean
       max_wait_days:
-        description: "Bars after the breakout in which the EMA9/EMA15 touch + PDC entry must occur (10 = new default; 4 = legacy gap_touch_pdc)"
+        description: "Bars after the breakout in which the EMA9/EMA15 touch + PDC entry must occur (blank = preset default: 10 both; 4 = legacy gap_touch_pdc)"
         required: false
-        default: "10"
+        default: ""
         type: string
       sweep:
         description: "Also re-run one-factor variants (wait=4 legacy, rally gate, single-EMA touch) for the PDF/meta parameter sweep - slower"
@@ -47,10 +47,18 @@ on:
         default: true
         type: boolean
       max_hold_days:
-        description: "Hold cap in sessions (flag-and-pole touch_pdc default 5; production gap engine uses 15)"
+        description: "Hold cap in sessions (blank = preset default: default preset 5, edge preset 10; production gap engine uses 15)"
         required: false
-        default: "5"
+        default: ""
         type: string
+      preset:
+        description: "Parameter preset: default = flag-and-pole touch_pdc parity (both-EMA touch, wait<=10, swing SL, EMA9 trail, hold 5); edge = 2026 optimization-study winner (either-EMA touch, rally gate, wait 8-10, wide SL, no trail, hold 10; IS/OOS-validated, see optimize_5phase_touch_pdc.py)"
+        required: false
+        default: "default"
+        type: choice
+        options:
+          - default
+          - edge
   repository_dispatch:
     types: [backtest_5phase_touch_pdc]
 
@@ -90,21 +98,27 @@ jobs:
           YEARS: ${{ inputs.years || '5' }}
           SYMBOLS: ${{ inputs.symbols }}
           REQUIRE_RALLY: ${{ inputs.require_rally_by_entry }}
-          MAX_WAIT: ${{ inputs.max_wait_days || '10' }}
-          MAX_HOLD: ${{ inputs.max_hold_days || '5' }}
+          PRESET: ${{ inputs.preset || 'default' }}
+          MAX_WAIT: ${{ inputs.max_wait_days }}
+          MAX_HOLD: ${{ inputs.max_hold_days }}
           SWEEP: ${{ inputs.sweep }}
         run: |
           set -euo pipefail
           ARGS=(
             --data-dir /tmp/eod2_data/daily
             --years "$YEARS"
-            --max-wait-days "$MAX_WAIT"
-            --max-hold-days "$MAX_HOLD"
+            --preset "$PRESET"
             --out-csv output/backtest/5phase_touch_pdc_trades.csv
             --out-pdf output/backtest/5phase_touch_pdc_report.pdf
             --out-md output/backtest/5phase_touch_pdc_horizon_report.md
             --show-trades 20
           )
+          if [[ -n "$MAX_WAIT" ]]; then
+            ARGS+=(--max-wait-days "$MAX_WAIT")
+          fi
+          if [[ -n "$MAX_HOLD" ]]; then
+            ARGS+=(--max-hold-days "$MAX_HOLD")
+          fi
           if [[ -n "$SYMBOLS" ]]; then
             ARGS+=(--symbols "$SYMBOLS")
           fi
@@ -144,7 +158,7 @@ jobs:
           print("## 5-Phase Breakout EMA9/EMA15 Touch + PDC Backtest\n")
           print(f"Window `{meta.get('period', '-')}` | symbols fetched `{meta.get('symbols_fetched', '-')}` "
                 f"| rally-by-entry `{'ON' if p.get('require_rally_by_entry') else 'OFF'}` "
-                f"| max_wait `{p.get('max_wait_days', '-')}`d | hold cap `{p.get('max_hold_days', '-')}`d\n")
+                f"| preset `{p.get('preset_name', 'default')}` | max_wait `{p.get('max_wait_days', '-')}`d | hold cap `{p.get('max_hold_days', '-')}`d\n")
           print("Funnel: " + " → ".join(f"{k}={v}" for k, v in fn.items()) + "\n")
           sweep = meta.get("sweep") or []
           if sweep:

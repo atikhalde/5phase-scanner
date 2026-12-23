@@ -257,6 +257,33 @@ python backtest_5phase_touch_pdc.py --symbols RELIANCE,TCS --years 5
 python -m pytest test_5phase_touch_pdc.py -q
 ```
 
+#### Parameter presets: `default` vs `edge` (optimization study)
+
+`--preset` selects a named rule set (any explicit flag overrides the preset;
+the workflow exposes it as the **preset** input, default `default`):
+
+| Knob | `default` (touch_pdc parity) | `edge` (study winner) |
+| :--- | :--- | :--- |
+| EMA touch | **both** EMA9 + EMA15 pierced | **either** EMA9 or EMA15 |
+| Entry wait (breakout→entry) | 0–10 bars | **8–10 bars only** (`--min-wait-days 8`) |
+| Rally-by-entry gate | off | **on** (causal Phase-4a) |
+| Entry price / risk band | ₹100–2000 / 5–12% | unchanged |
+| Stop loss | swing low −0.02% | swing low **−0.5%** (wide) |
+| Trail | EMA9 re-anchor | **none** (`--trail-mode none`) |
+| Hold cap | 5 sessions | **10 sessions** |
+
+The `edge` preset is the winner of `optimize_5phase_touch_pdc.py` (183
+configurations; rule: positive avg net on **both** IS <2024 and OOS ≥2024
+with ≥60 trades, ranked by the weaker half). 5Y full-universe validation:
+128 closed trades, 57.0% win, **+2.83% avg net, PF 2.03** (IS +4.20% /
+OOS +1.73%), positive every calendar year, bootstrap 95% CI [0.89, 5.06].
+Key findings: only **late** touches (wait 8–10) carry the edge (wait 0–7 is
+≤0 out-of-sample); a wide static SL + no EMA trail beats the tight
+re-anchor trail; 10-session holds ≫ 3/5-day. The winner was selected on
+2021–2026 data — expect shrinkage and confirm on fresh data before sizing up.
+Full study: `python optimize_5phase_touch_pdc.py --data-dir /tmp/eod2_data/daily --years 5`
+→ `output/backtest/5phase_touch_pdc_optimization.{md,json}`.
+
 ## Add-on alert: Shake-Low → Green Next Day (2026-09-25)
 
 A **purely additive** 5th alert. Every original phase, condition and alert is
@@ -337,7 +364,8 @@ Tests: `python3 test_alert_dedup.py` (21 checks), `python3 test_alert_outbox.py`
 - `test_shake_green_alert.py` — tests for the Shake-Low → Green Next Day add-on
 - `test_pullback_5phase.py` — tests for the 5-phase pullback hybrid
 - `test_pullback_live_scanner.py` — tests for the live-scanner upgrade (52W/breadth pillars, causal book walker, forming gate, stubbed postclose)
-- `backtest_5phase_touch_pdc.py` — 5-phase breakout + EMA9/EMA15 touch + PDC backtest (flag-and-pole gap_touch_pdc port with the gap signal swapped for Phase1–3)
+- `backtest_5phase_touch_pdc.py` — 5-phase breakout + EMA9/EMA15 touch + PDC backtest (flag-and-pole gap_touch_pdc port with the gap signal swapped for Phase1–3); `--preset default|edge` (edge = optimization-study winner: either-EMA touch, wait 8–10, rally gate, wide SL, no trail, hold 10)
+- `optimize_5phase_touch_pdc.py` — one-factor-at-a-time + combo-grid optimization study over entry/touch/wait/rally/SL/trail/hold/risk/filters with IS-OOS qualification (writes `output/backtest/5phase_touch_pdc_optimization.{md,json}`)
 - `test_5phase_touch_pdc.py` — offline tests for the touch+PDC engine (signal gates, PDC, SL/trail exits, summary, CLI/PDF end-to-end, workflow wiring)
 - `backtest_5y.py` — 5Y backtest + PDF
 - `.github/workflows/daily_scanner.yml`
