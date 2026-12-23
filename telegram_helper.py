@@ -281,3 +281,63 @@ def format_recent_reversals_fired(recent_list):
         lines.append(f"... and {len(recent_list)-20} more")
     lines.append(f"\nThese already fired — not in waiting watchlist, shown for verification as you requested")
     return "\n".join(lines)
+
+
+def _tp_d(v):
+    return v.strftime('%Y-%m-%d') if hasattr(v, 'strftime') else str(v)[:10]
+
+
+def _tp_setup_lines(trade):
+    return (
+        f"Breakout: {_tp_d(trade.get('breakout_date'))} @ {trade.get('breakout_close')} "
+        f"(Anchor {trade.get('anchor_high')} on {trade.get('anchor_date')}, "
+        f"{trade.get('days_since')}d ago, Dry90 {trade.get('dry90')})\n"
+        f"Touch: {_tp_d(trade.get('touch_date'))} ({trade.get('touch_ema')}) | "
+        f"Entry: {_tp_d(trade.get('entry_date'))} @ {trade.get('entry_price')} (wait {trade.get('wait_days')}d)\n"
+        f"Plan: SL {trade.get('sl_price')} (-{trade.get('risk_pct')}%) | Static SL, no trail | "
+        f"Hold 10 sessions (time exit)"
+    )
+
+
+def format_touchpdc_forming(trade, ticker):
+    """Intraday forming PDC entry (pre-close; fills at close if it holds)."""
+    return (
+        f"⚡ *TOUCH+PDC ENTRY FORMING* `{ticker}`\n"
+        f"📍 *5-Phase breakout → EMA touch → PDC forming (fills at today's close if conditions hold)*\n"
+        f"{_tp_setup_lines(trade)}\n"
+        f"Status: FORMING — unconfirmed until the closing bar completes"
+    )
+
+
+def format_touchpdc_confirm(trade, ticker):
+    """Postclose confirmed PDC entry recorded in the live book."""
+    return (
+        f"✅ *TOUCH+PDC ENTRY CONFIRMED* `{ticker}`\n"
+        f"📍 *5-Phase breakout → EMA touch → PDC confirmed at close (edge preset)*\n"
+        f"{_tp_setup_lines(trade)}"
+    )
+
+
+def format_touchpdc_exit(trade, ticker):
+    """Live book exit (SL / time) or intraday SL-touch heads-up."""
+    reason = str(trade.get('exit_reason', ''))
+    if reason == 'sl_live':
+        return (
+            f"🛑 *TOUCH+PDC SL FORMING* `{ticker}`\n"
+            f"Entry {trade.get('entry_price')} on {_tp_d(trade.get('entry_date'))} | "
+            f"today's low touched SL {trade.get('sl_price')}\n"
+            f"Exit is confirmed at postclose on the completed bar unless price reclaims the SL"
+        )
+    net = trade.get('net_pct')
+    net_s = f"{float(net):+.2f}%" if net is not None else "-"
+    r = trade.get('r_multiple')
+    r_s = f"{float(r):+.2f}R" if r is not None else "-"
+    emoji = "🏁" if (net is not None and float(net) > 0) else "🛑"
+    label = {"SL_HIT": "SL EXIT", "TIME_EXIT": "TIME EXIT (10d)",
+             "EMA_BREAK_EXIT": "EMA-BREAK EXIT"}.get(reason, reason or "EXIT")
+    return (
+        f"{emoji} *TOUCH+PDC {label}* `{ticker}`\n"
+        f"Entry {trade.get('entry_price')} on {_tp_d(trade.get('entry_date'))} | "
+        f"Exit {trade.get('exit_price')} on {_tp_d(trade.get('exit_date'))} ({reason})\n"
+        f"Net {net_s} ({r_s}) in {trade.get('hold_days')} sessions"
+    )

@@ -296,6 +296,29 @@ Full studies: `python optimize_5phase_touch_pdc.py --data-dir /tmp/eod2_data/dai
 `python optimize_5phase_edge_risk.py --data-dir /tmp/eod2_data/daily --years 5`
 → `output/backtest/5phase_edge_risk_study.{md,json}`.
 
+#### Live scanner (`touch_pdc_5phase_alert.py` + workflow `touch_pdc_5phase_alert.yml`)
+
+Postclose/intraday companion running the **same engine** (`edge` preset by
+default) over the Nifty500 universe via Dhan/yfinance — discovery is
+`backtest_symbol_5phase_touch_pdc` itself, so live signals are exactly the
+backtest's trades:
+
+- **15:16 IST intraday:** ⚡ entry-forming alerts (today's PDC bar still
+  fillable at the close) + 🛑 open-book SL-touch heads-ups. Book unchanged.
+- **16:15 IST postclose:** ✅ confirmed entries into
+  `touch_pdc_5phase_state.json` (3-session catch-up) + causal book stepping
+  (static SL / 10-session time exit) with exits alerts.
+- Manual/local: `--mode intraday|postclose|explain|digest`, `--symbols`,
+  `--preset edge|default`, `--dry-run`, `--data-dir` (offline CSVs),
+  `--as-of`. Telegram delivery reuses the shared outbox/dedup pipeline
+  (`alert_state.py` + `alert_sender.py`) like the other alert workflows.
+
+```bash
+python touch_pdc_5phase_alert.py --mode postclose --dry-run
+python touch_pdc_5phase_alert.py --mode explain --symbols RELIANCE,TCS
+python -m pytest test_touch_pdc_alert.py -q
+```
+
 ## Add-on alert: Shake-Low → Green Next Day (2026-09-25)
 
 A **purely additive** 5th alert. Every original phase, condition and alert is
@@ -379,12 +402,14 @@ Tests: `python3 test_alert_dedup.py` (21 checks), `python3 test_alert_outbox.py`
 - `backtest_5phase_touch_pdc.py` — 5-phase breakout + EMA9/EMA15 touch + PDC backtest (flag-and-pole gap_touch_pdc port with the gap signal swapped for Phase1–3); `--preset edge|default` (edge = optimization-study winner and the default: either-EMA touch, wait 8–10, rally gate, risk 5–11%, Dry90≤30, wide SL, no trail, hold 10; default = flag-and-pole parity)
 - `optimize_5phase_touch_pdc.py` — one-factor-at-a-time + combo-grid optimization study over entry/touch/wait/rally/SL/trail/hold/risk/filters with IS-OOS qualification (writes `output/backtest/5phase_touch_pdc_optimization.{md,json}`)
 - `optimize_5phase_edge_risk.py` — follow-up on the edge preset: winner-vs-loser trait analysis + reduced-risk band grid (writes `output/backtest/5phase_edge_risk_study.{md,json}`)
+- `touch_pdc_5phase_alert.py` — live scanner for the touch+PDC edge preset (intraday forming + postclose confirm, state book `touch_pdc_5phase_state.json`, Telegram via shared outbox/dedup)
 - `test_5phase_touch_pdc.py` — offline tests for the touch+PDC engine (signal gates, PDC, SL/trail exits, summary, CLI/PDF end-to-end, workflow wiring)
 - `backtest_5y.py` — 5Y backtest + PDF
 - `.github/workflows/daily_scanner.yml`
 - `.github/workflows/pullback_5phase_backtest.yml` — manual pullback backtest + PDF
 - `.github/workflows/pullback_5phase_alert.yml` — 15:16/16:15 IST pullback alerts
 - `.github/workflows/backtest_5phase_touch_pdc.yml` — manual 5-phase touch+PDC backtest (eod2 data) + PDF/CSV artifacts
+- `.github/workflows/touch_pdc_5phase_alert.yml` — scheduled live touch+PDC scanner (15:16 intraday forming + 16:15 postclose confirm, state book committed back)
 - `workflow_templates/full_scanner.yml` — copy to `.github/workflows/` to enable the full-EQ scan (needs `workflows` permission to commit)
 - `.github/workflows/backtest_5y.yml`
 - `requirements.txt`
