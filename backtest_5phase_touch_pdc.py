@@ -134,6 +134,7 @@ WARMUP_CALENDAR_DAYS = 550  # >= ~365 trading days >> 180-bar Phase-1 minimum
 class TouchPdcParams:
     """Every rule knob of the 5-phase touch+PDC engine (defaults = the
     effective defaults of flag-and-pole's backtest_gap_touch_pdc.py)."""
+    preset_name: str = "default"
 
     # Stage-1: 5-phase Phase1+2+3 breakout (scanner.py parity)
     dry_thresh: int = 8
@@ -148,6 +149,8 @@ class TouchPdcParams:
     max_wait_days: int = 10
     ema_touch_tolerance_pct: float = 0.0
     require_both_ema_touch: bool = True
+    min_wait_days: int = 0             # reject entries whose breakout->entry wait < this
+    trail_mode: str = "ema9"           # "ema9" | "ema15" | "none" (trail re-anchor EMA)
 
     # Rule 6/7: entry band, stop and risk band
     min_entry_price: float = 100.0
@@ -162,6 +165,41 @@ class TouchPdcParams:
     # Rule 10 + costs
     max_hold_days: int = 5           # touch_pdc opt fallback (production gap: 15)
     round_trip_cost_pct: float = 0.25
+
+
+PRESET_CHOICES = ("default", "edge")
+
+
+def params_from_preset(preset: str = "default") -> TouchPdcParams:
+    """Named parameter presets.
+
+    ``default``: the flag-and-pole touch_pdc behaviour (both-EMA touch,
+    wait<=10, swing SL -0.02%, EMA9 trail, 5d hold, risk 5-12%).
+
+    ``edge``: winner of ``optimize_5phase_touch_pdc.py`` (183 configurations;
+    the only family positive on BOTH IS (<2024) and OOS (>=2024) halves with
+    n>=60). Either-EMA (EMA9-or-EMA15) touch, causal rally-by-entry gate,
+    entry wait restricted to 8-10 bars, wide swing-low SL (-0.5% initial
+    buffer; trail disabled so the trail re-anchor buffer never applies),
+    no EMA trail, 10-session hold. 5Y full-universe validation:
+    128 closed, +2.83% avg net, PF 2.03 (IS +4.20% / OOS +1.73%).
+    Selected on 2021-2026 data — expect shrinkage; confirm on fresh data.
+    """
+    name = str(preset or "default").strip().lower()
+    if name == "default":
+        return TouchPdcParams(preset_name="default")
+    if name == "edge":
+        return TouchPdcParams(
+            preset_name="edge",
+            require_both_ema_touch=False,
+            require_rally_by_entry=True,
+            min_wait_days=8,
+            max_wait_days=10,
+            sl_buffer_pct=0.5,
+            trail_mode="none",
+            max_hold_days=10,
+        )
+    raise ValueError(f"Unknown preset {preset!r} (expected {PRESET_CHOICES})")
 
 
 @dataclass
@@ -500,6 +538,14 @@ def backtest_symbol_5phase_touch_pdc(
     dates_str = [_fmt_dt(ts) for ts in dates_ts]
 
     ema9, ema15 = compute_ema_pairs(closes, p.ema_fast, p.ema_slow)
+    if p.trail_mode == "ema9":
+        trail_arr = ema9
+    elif p.trail_mode == "ema15":
+        trail_arr = ema15
+    elif p.trail_mode == "none":
+        trail_arr = np.full(n, -np.inf)  # close < -inf never true: SL stays static
+    else:
+        raise ValueError(f"unknown trail_mode {p.trail_mode!r} (ema9|ema15|none)")
     touch_tol = float(p.ema_touch_tolerance_pct) / 100.0
 
     # Exact prefilter (same trick as pullback_5phase.enumerate_5phase_breakouts):
@@ -577,6 +623,11 @@ def backtest_symbol_5phase_touch_pdc(
             continue
         _bump(funnel, "pdc_pass")
 
+        # Optional minimum-wait filter (edge preset: late touches only)
+        if int(p.min_wait_days) > 0 and (entry_idx - g) < int(p.min_wait_days):
+            _bump(funnel, "wait_below_min")
+            continue
+
         # --- Optional causal Phase-4a rally gate ---
         rally_high_by_entry = float(np.max(highs[g + 1 : entry_idx + 1])) if entry_idx > g else 0.0
         rally_by_entry = bool(rally_high_by_entry > float(highs[g]) * float(p.rally_mult))
@@ -618,7 +669,7 @@ def backtest_symbol_5phase_touch_pdc(
             entry_idx=entry_idx,
             entry_price=entry_price,
             sl_init=sl_price,
-            ema_fast=ema9,
+            ema_fast=trail_arr,
             sl_buffer_pct=float(p.sl_buffer_pct),
             max_hold_days=int(p.max_hold_days),
         )
@@ -626,7 +677,7 @@ def backtest_symbol_5phase_touch_pdc(
         fwd = _forward_returns(closes, entry_idx, entry_price)
         fwd_page = _forward_returns(closes, entry_idx, entry_price, horizons=PAGE_HORIZONS)
         capped = _capped_returns(
-            opens, lows, closes, entry_idx, entry_price, sl_price, ema9, float(p.sl_buffer_pct)
+            opens, lows, closes, entry_idx, entry_price, sl_price, trail_arr, float(p.sl_buffer_pct)
         )
         sl_date = (
             dates_str[exit_idx] if sim["outcome"] in ("SL_HIT", "EMA_BREAK_EXIT") else "-"
@@ -1325,9 +1376,12 @@ def _render_funnel_page(pdf, meta, page_num, total_pages):
         (f"Touch with a PDC candle left (rejected edge-touch {f.get('touch_no_room_for_pdc', 0)})",
          f.get("touch", 0) - f.get("touch_no_room_for_pdc", 0)),
         (f"PDC pass: next close >EMA9 & >PDC (rejected {f.get('pdc_fail', 0)})", f.get("pdc_pass", 0)),
+        (f"After min-wait>={p.get('min_wait_days', 0)}d (rejected {f.get('wait_below_min', 0)})",
+         f.get("pdc_pass", 0) - f.get("wait_below_min", 0)),
         (f"After rally-by-entry gate ({'ON' if p.get('require_rally_by_entry') else 'OFF'}; rejected {rally_rej})",
-         f.get("pdc_pass", 0) - rally_rej),
-        (f"After entry-price band (rejected {entry_rej})", f.get("pdc_pass", 0) - rally_rej - entry_rej),
+         f.get("pdc_pass", 0) - f.get("wait_below_min", 0) - rally_rej),
+        (f"After entry-price band (rejected {entry_rej})",
+         f.get("pdc_pass", 0) - f.get("wait_below_min", 0) - rally_rej - entry_rej),
         (f"Trades taken after risk band (rejected {risk_rej})", f.get("trades", 0)),
     ]
     base = stages[0][1] or 0
@@ -1801,30 +1855,38 @@ def _parse_args(argv=None):
                          "is given (default fulleq from dhan_security_map.json).")
     ap.add_argument("--max-symbols", type=int, default=0, help="Cap symbols scanned (0 = all; debug)")
 
-    ap.add_argument("--dry-thresh", type=int, default=8)
-    ap.add_argument("--vol-break", type=float, default=1.5)
-    ap.add_argument("--require-rally-by-entry", action="store_true",
+    # All rule knobs default to None = "keep the preset's value"; explicit flags override.
+    ap.add_argument("--preset", type=str, default="default", choices=list(PRESET_CHOICES),
+                    help="Parameter preset: default = touch_pdc parity; edge = optimization-study "
+                         "winner (see params_from_preset / optimize_5phase_touch_pdc.py)")
+    ap.add_argument("--dry-thresh", type=int, default=None)
+    ap.add_argument("--vol-break", type=float, default=None)
+    ap.add_argument("--require-rally-by-entry", dest="require_rally_by_entry",
+                    action=argparse.BooleanOptionalAction, default=None,
                     help="Causal Phase-4a gate: rally high (breakout+1..entry) must exceed "
                          "breakout high x1.01 by the entry bar")
     ap.add_argument("--allowed-breakout-dows", type=str, default="",
                     help="Optional weekday gate for the breakout day, e.g. Mon,Wed (blank = all)")
-    ap.add_argument("--ema-fast", type=int, default=9)
-    ap.add_argument("--ema-slow", type=int, default=15)
-    ap.add_argument("--max-wait-days", type=int, default=10,
+    ap.add_argument("--ema-fast", type=int, default=None)
+    ap.add_argument("--ema-slow", type=int, default=None)
+    ap.add_argument("--max-wait-days", type=int, default=None,
                     help="Sessions after the breakout in which the EMA touch + PDC entry must occur")
-    ap.add_argument("--ema-touch-tolerance-pct", type=float, default=0.0)
+    ap.add_argument("--min-wait-days", type=int, default=None,
+                    help="Reject entries whose breakout->entry wait is below this many sessions")
+    ap.add_argument("--ema-touch-tolerance-pct", type=float, default=None)
     ap.add_argument("--require-both-ema-touch", dest="require_both_ema_touch",
-                    action="store_true", default=True)
-    ap.add_argument("--no-require-both-ema-touch", dest="require_both_ema_touch",
-                    action="store_false")
-    ap.add_argument("--min-entry-price", type=float, default=100.0)
-    ap.add_argument("--max-entry-price", type=float, default=2000.0)
-    ap.add_argument("--min-signal-price", type=float, default=100.0)
-    ap.add_argument("--sl-buffer-pct", type=float, default=0.02)
-    ap.add_argument("--min-risk-pct", type=float, default=5.0)
-    ap.add_argument("--max-risk-pct", type=float, default=12.0)
-    ap.add_argument("--max-hold-days", type=int, default=5)
-    ap.add_argument("--round-trip-cost-pct", type=float, default=0.25)
+                    action=argparse.BooleanOptionalAction, default=None,
+                    help="Touch must pierce BOTH EMAs (default preset) vs EMA9-or-EMA15 (edge)")
+    ap.add_argument("--trail-mode", type=str, default=None, choices=["ema9", "ema15", "none"],
+                    help="Trail re-anchor EMA (edge preset: none = static SL only)")
+    ap.add_argument("--min-entry-price", type=float, default=None)
+    ap.add_argument("--max-entry-price", type=float, default=None)
+    ap.add_argument("--min-signal-price", type=float, default=None)
+    ap.add_argument("--sl-buffer-pct", type=float, default=None)
+    ap.add_argument("--min-risk-pct", type=float, default=None)
+    ap.add_argument("--max-risk-pct", type=float, default=None)
+    ap.add_argument("--max-hold-days", type=int, default=None)
+    ap.add_argument("--round-trip-cost-pct", type=float, default=None)
 
     ap.add_argument("--out-csv", type=str, default="output/backtest/5phase_touch_pdc_trades.csv")
     ap.add_argument("--out-pdf", type=str, default="output/backtest/5phase_touch_pdc_report.pdf")
@@ -1851,27 +1913,29 @@ def main(argv=None) -> int:
     load_since = (start_ts - pd.Timedelta(days=WARMUP_CALENDAR_DAYS)).strftime("%Y-%m-%d")
     start_str, end_str = start_ts.strftime("%Y-%m-%d"), end_ts.strftime("%Y-%m-%d")
 
-    params = TouchPdcParams(
-        dry_thresh=int(args.dry_thresh),
-        vol_break=float(args.vol_break),
-        require_rally_by_entry=bool(args.require_rally_by_entry),
-        allowed_breakout_dows=tuple(
-            d.strip() for d in str(args.allowed_breakout_dows).split(",") if d.strip()
-        ),
-        ema_fast=int(args.ema_fast),
-        ema_slow=int(args.ema_slow),
-        max_wait_days=int(args.max_wait_days),
-        ema_touch_tolerance_pct=float(args.ema_touch_tolerance_pct),
-        require_both_ema_touch=bool(args.require_both_ema_touch),
-        min_entry_price=float(args.min_entry_price),
-        max_entry_price=float(args.max_entry_price),
-        min_signal_price=float(args.min_signal_price),
-        sl_buffer_pct=float(args.sl_buffer_pct),
-        min_risk_pct=float(args.min_risk_pct),
-        max_risk_pct=float(args.max_risk_pct),
-        max_hold_days=int(args.max_hold_days),
-        round_trip_cost_pct=float(args.round_trip_cost_pct),
-    )
+    params = params_from_preset(args.preset)
+    _overrides: Dict[str, Any] = {}
+    for _attr, _cast in [
+        ("dry_thresh", int), ("vol_break", float), ("ema_fast", int), ("ema_slow", int),
+        ("max_wait_days", int), ("min_wait_days", int), ("ema_touch_tolerance_pct", float),
+        ("min_entry_price", float), ("max_entry_price", float), ("min_signal_price", float),
+        ("sl_buffer_pct", float), ("min_risk_pct", float), ("max_risk_pct", float),
+        ("max_hold_days", int), ("round_trip_cost_pct", float),
+    ]:
+        _v = getattr(args, _attr)
+        if _v is not None:
+            _overrides[_attr] = _cast(_v)
+    if args.require_rally_by_entry is not None:
+        _overrides["require_rally_by_entry"] = bool(args.require_rally_by_entry)
+    if args.require_both_ema_touch is not None:
+        _overrides["require_both_ema_touch"] = bool(args.require_both_ema_touch)
+    if args.trail_mode is not None:
+        _overrides["trail_mode"] = str(args.trail_mode)
+    _dows = tuple(d.strip() for d in str(args.allowed_breakout_dows).split(",") if d.strip())
+    if _dows:
+        _overrides["allowed_breakout_dows"] = _dows
+    if _overrides:
+        params = replace(params, **_overrides)
 
     symbols_arg = [s.strip().upper().removesuffix(".NS") for s in str(args.symbols).split(",") if s.strip()]
 
@@ -1950,6 +2014,8 @@ def main(argv=None) -> int:
              {"require_both_ema_touch": False}),
         ]
         for label, desc, overrides in _variants:
+            if all(getattr(params, k) == v for k, v in overrides.items()):
+                continue  # no-op vs headline (e.g. edge preset already has it)
             vp = _dc_replace(params, **overrides)
             v_funnel: Dict[str, int] = {}
             v_trades: List[FivePhaseTouchPdcTrade] = []

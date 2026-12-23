@@ -27,6 +27,7 @@ from backtest_5phase_touch_pdc import (
     backtest_symbol_5phase_touch_pdc,
     compute_summary,
     main,
+    params_from_preset,
 )
 from scanner import _is_phase3_breakout_bar, prepare_df
 
@@ -460,3 +461,77 @@ def test_workflow_file_wiring():
         assert {"years", "symbols", "require_rally_by_entry"} <= set(inputs)
     except ImportError:
         pass
+
+
+# --------------------------------------------------------------------------- #
+#  Optimization presets (optimize_5phase_touch_pdc.py winner) + min-wait/trail
+# --------------------------------------------------------------------------- #
+def test_preset_values():
+    d = params_from_preset("default")
+    assert d.preset_name == "default"
+    assert d.require_both_ema_touch is True and d.require_rally_by_entry is False
+    assert d.min_wait_days == 0 and d.max_wait_days == 10
+    assert d.sl_buffer_pct == 0.02 and d.trail_mode == "ema9" and d.max_hold_days == 5
+
+    e = params_from_preset("edge")
+    assert e.preset_name == "edge"
+    assert e.require_both_ema_touch is False and e.require_rally_by_entry is True
+    assert e.min_wait_days == 8 and e.max_wait_days == 10
+    assert e.sl_buffer_pct == 0.5 and e.trail_mode == "none" and e.max_hold_days == 10
+    assert e.min_risk_pct == 5.0 and e.max_risk_pct == 12.0  # unchanged bands
+
+    with pytest.raises(ValueError):
+        params_from_preset("bogus")
+
+
+def test_min_wait_rejects_early_entry():
+    # Default fixture enters at wait=2.
+    trades, funnel = _run(_make_daily(), TouchPdcParams(min_wait_days=8))
+    assert trades == []
+    assert funnel.get("pdc_pass") == 1 and funnel.get("wait_below_min") == 1
+
+    trades, _ = _run(_make_daily(), TouchPdcParams(min_wait_days=2))
+    assert len(trades) == 1
+
+
+def test_trail_mode_ema9_reanchors_ema15_and_none_do_not():
+    # Entry 109, initial SL 102.95. Bar1 close 106 < EMA9 (~106.7) but > EMA15
+    # (~105.0): ema9 mode re-anchors SL to 104.95; bar2 low 104.0 pierces it.
+    tail = [
+        (110.0, 111.0, 105.0, 106.0, 50_000.0),
+        (108.0, 109.0, 104.0, 108.0, 50_000.0),
+        (108.0, 110.0, 107.0, 109.0, 50_000.0),
+        (109.0, 111.0, 108.0, 110.0, 50_000.0),
+        (110.0, 112.0, 109.0, 111.0, 50_000.0),
+        (111.0, 113.0, 110.0, 112.0, 50_000.0),
+    ]
+    t9, _ = _run(_make_daily(tail=tail), TouchPdcParams(trail_mode="ema9"))
+    assert t9[0].outcome == "EMA_BREAK_EXIT" and t9[0].hold_days == 2
+    assert t9[0].exit_price == 104.95
+
+    t15, _ = _run(_make_daily(tail=tail), TouchPdcParams(trail_mode="ema15"))
+    assert t15[0].outcome == "TIME_EXIT" and t15[0].hold_days == 5
+
+    tn, _ = _run(_make_daily(tail=tail), TouchPdcParams(trail_mode="none"))
+    assert tn[0].outcome == "TIME_EXIT" and tn[0].hold_days == 5
+    assert tn[0].exit_price == 111.0
+
+    with pytest.raises(ValueError):
+        _run(_make_daily(tail=tail), TouchPdcParams(trail_mode="bogus"))
+
+
+def test_edge_preset_late_touch_trade():
+    # waits1-6 flat ~112 (no touch), wait7 rally spike (138 > 136*1.01),
+    # wait8 touch (low 104 < EMA15), wait9 PDC entry 115 (inside 8-10 window).
+    after = ([(112.0, 113.0, 111.0, 112.0, 50_000.0)] * 6
+             + [(121.0, 138.0, 118.0, 124.0, 50_000.0),
+                (112.0, 114.0, 104.0, 111.0, 50_000.0),
+                (112.0, 116.0, 111.5, 115.0, 50_000.0)])
+    tail = [(115.0 + i, 117.0 + i, 114.5 + i, 116.0 + i, 50_000.0) for i in range(12)]
+    trades, funnel = _run(_make_daily(after=after, tail=tail), params_from_preset("edge"))
+    assert len(trades) == 1
+    tr = trades[0]
+    assert tr.wait_days == 9 and tr.entry_price == 115.0
+    assert tr.sl_price == 103.45  # swing low 104 with the edge preset's 0.5% buffer
+    assert 5.0 <= tr.risk_pct <= 12.0
+    assert tr.outcome == "TIME_EXIT" and tr.hold_days == 10  # no trail, 10-session cap
