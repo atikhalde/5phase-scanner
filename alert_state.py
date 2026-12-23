@@ -176,6 +176,12 @@ def event_key(kind, trade, ticker=None):
     if kind == "shake_green":
         return (f"shake_green|{t}|{_date_str(trade.get('shake_low_date'))}|"
                 f"{_date_str(trade.get('green_date'))}")
+    if kind in ("touchpdc_forming", "touchpdc_confirm"):
+        return (f"{kind}|{t}|{_date_str(trade.get('breakout_date'))}|"
+                f"{_date_str(trade.get('entry_date'))}")
+    if kind == "touchpdc_exit":
+        return (f"touchpdc_exit|{t}|{_date_str(trade.get('entry_date'))}|"
+                f"{trade.get('exit_reason', '')}|{_date_str(trade.get('exit_date'))}")
     if kind in ("pullback_forming", "pullback_confirm"):
         return (f"{kind}|{t}|{_date_str(trade.get('breakout_session'))}|"
                 f"{_date_str(trade.get('entry_session'))}")
