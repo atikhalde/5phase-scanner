@@ -176,3 +176,18 @@ def test_event_keys_and_formatters():
     assert "TOUCH+PDC ENTRY CONFIRMED" in msg and "103.45" in msg
     live = format_touchpdc_exit({**rec, "exit_reason": "sl_live"}, "LATE")
     assert "SL FORMING" in live
+
+
+def test_default_universe_is_full_eq(tmp_path, monkeypatch, capsys):
+    # No --symbols: same universe as the Full NSE EQ 5-Phase Scanner
+    # (full_scanner.load_full_eq_symbols), not the Nifty500 list.
+    import touch_pdc_5phase_alert as tp
+
+    monkeypatch.setattr(tp, "load_full_eq_symbols", lambda: ["AAAONE", "BBBTWO"])
+    monkeypatch.setattr(tp, "_fetch_frame", lambda *a, **k: None)
+    empty = tmp_path / "daily"
+    empty.mkdir()
+    rc = tp.main(["--mode", "postclose", "--data-dir", str(empty),
+                  "--dry-run", "--state", str(tmp_path / "s.json")])
+    assert rc == 0
+    assert "Universe=2" in capsys.readouterr().out

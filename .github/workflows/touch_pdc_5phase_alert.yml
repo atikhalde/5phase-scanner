@@ -39,7 +39,7 @@ on:
         options: ["", "auto", "intraday", "postclose", "explain", "digest"]
         default: ""
       symbols:
-        description: "Comma-separated symbol subset (blank = Nifty500)"
+        description: "Comma-separated symbol subset (blank = full NSE universe)"
         type: string
         default: ""
       preset:
@@ -69,7 +69,7 @@ permissions:
 jobs:
   touchpdc-alert:
     runs-on: ubuntu-latest
-    timeout-minutes: 60    # Nifty500 discovery via Dhan/yfinance
+    timeout-minutes: 120   # Full-universe discovery via Dhan/yfinance
     steps:
       - uses: actions/checkout@v4
         with:
