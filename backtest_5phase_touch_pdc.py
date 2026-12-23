@@ -79,8 +79,13 @@ Outputs (mirrors the flag-and-pole workflow artifacts):
     register, and a winners/losers chart gallery when data is retained
   - touch/horizon markdown report (output/backtest/..._horizon_report.md)
 
+Universe: by default the SAME full NSE EQ universe as the live scanner
+(full_scanner.load_full_eq_symbols: live EQUITY_L -> cache -> Dhan security
+map -> Nifty500). With --data-dir and no --symbols, only CSVs in that
+universe are scanned; --symbols overrides, --universe nifty500 opts out.
+
 Usage:
-    # eod2 daily CSV directory (used by the GitHub workflow)
+    # eod2 daily CSV directory (used by the GitHub workflow; universe-filtered)
     python backtest_5phase_touch_pdc.py --data-dir /tmp/eod2_data/daily --years 5
     # explicit signal window (needs ~180+ bars of pre-history before --start;
     # the loader automatically pulls 550 extra calendar days of warmup)
@@ -1810,11 +1815,21 @@ def fetch_daily_batch(symbols: Iterable[str], start: str, end: str | None = None
 
 
 def load_universe(kind: str) -> Dict[str, str]:
-    """{symbol: company_name}. fulleq = the bundled Dhan security map keys
-    (full NSE EQ, ~2,085); nifty500 = NSE index list via daily_scanner."""
+    """{symbol: symbol}. fulleq (default) = the SAME universe as the live
+    scanners: full_scanner.load_full_eq_symbols() (live EQUITY_L EQ list ->
+    local cache -> dhan_security_map.json keys -> Nifty500 last resort).
+    nifty500 = NSE index list via daily_scanner."""
     if kind == "nifty500":
         from daily_scanner import load_nifty500_symbols
         return {s.upper(): s.upper() for s in load_nifty500_symbols()}
+    try:
+        from full_scanner import load_full_eq_symbols
+        syms = load_full_eq_symbols()
+        if syms:
+            return {str(s).upper().removesuffix(".NS"): str(s).upper().removesuffix(".NS")
+                    for s in syms}
+    except Exception as exc:
+        logger.warning("full EQ universe load failed (%s); trying security map", exc)
     map_path = ROOT / "dhan_security_map.json"
     if map_path.exists():
         try:
@@ -1865,14 +1880,16 @@ def _parse_args(argv=None):
     ap.add_argument("--start", type=str, default="", help="First breakout session YYYY-MM-DD")
     ap.add_argument("--end", type=str, default="", help="Cutoff session YYYY-MM-DD (default latest)")
     ap.add_argument("--data-dir", type=str, default="",
-                    help="Directory of per-symbol daily CSVs (eod2 format). Scans every file "
-                         "unless --symbols filters them.")
+                    help="Directory of per-symbol daily CSVs (eod2 format). Without --symbols, "
+                         "scans only files whose symbol is in the --universe set "
+                         "(default fulleq = full NSE EQ, same universe as the live scanner).")
     ap.add_argument("--symbols", type=str, default="",
-                    help="Comma-separated symbols. With --data-dir: file filter. "
-                         "Without: fetched via Dhan/yfinance dual API.")
+                    help="Comma-separated symbols (overrides --universe). With --data-dir: "
+                         "file filter. Without: fetched via Dhan/yfinance dual API.")
     ap.add_argument("--universe", type=str, default="fulleq", choices=["fulleq", "nifty500"],
-                    help="Full-universe yfinance batch when neither --data-dir nor --symbols "
-                         "is given (default fulleq from dhan_security_map.json).")
+                    help="Universe used with --data-dir (no --symbols) and for the yfinance "
+                         "batch otherwise. Default fulleq = full NSE EQ via "
+                         "full_scanner.load_full_eq_symbols (same universe as live).")
     ap.add_argument("--max-symbols", type=int, default=0, help="Cap symbols scanned (0 = all; debug)")
 
     # All rule knobs default to None = "keep the preset's value"; explicit flags override.
@@ -1965,6 +1982,9 @@ def main(argv=None) -> int:
     # ---- gather (symbol, name_map, df-or-loader) -------------------------- #
     name_map: Dict[str, str] = {}
     frames: Dict[str, pd.DataFrame] = {}
+    universe_info: Dict[str, Any] = (
+        {"kind": "explicit", "size": len(symbols_arg)} if symbols_arg
+        else {"kind": args.universe})
 
     if args.data_dir:
         data_dir = Path(args.data_dir)
@@ -1972,9 +1992,18 @@ def main(argv=None) -> int:
         if symbols_arg:
             want = {norm_key(s) for s in symbols_arg}
             paths = [p for p in paths if norm_key(p.stem) in want]
+        else:
+            # Default: same universe as the live scanner (fulleq = full NSE
+            # EQ) - only CSVs whose symbol belongs to the universe are scanned.
+            universe = load_universe(args.universe)
+            want = {norm_key(sym) for sym in universe}
+            paths = [p for p in paths if norm_key(p.stem) in want]
+            universe_info = {"kind": args.universe, "size": len(universe),
+                             "matched_files": len(paths)}
         if args.max_symbols > 0:
             paths = paths[: int(args.max_symbols)]
-        print(f"Scanning {len(paths)} files in {data_dir} (warmup from {load_since}) ...")
+        print(f"Scanning {len(paths)} files in {data_dir} "
+              f"(universe={universe_info.get('kind')}, warmup from {load_since}) ...")
         for p in paths:
             sym = p.stem.upper().replace(".NS", "")
             name_map[sym] = sym
@@ -1990,6 +2019,7 @@ def main(argv=None) -> int:
                 frames[sym] = df
     else:
         universe = load_universe(args.universe)
+        universe_info = {"kind": args.universe, "size": len(universe)}
         syms = list(universe)
         if args.max_symbols > 0:
             syms = syms[: int(args.max_symbols)]
@@ -2085,6 +2115,7 @@ def main(argv=None) -> int:
         "start": start_str,
         "end": end_str,
         "load_since": load_since,
+        "universe": universe_info,
         "universe_size": len(name_map),
         "symbols_fetched": len(frames),
         "funnel": funnel,

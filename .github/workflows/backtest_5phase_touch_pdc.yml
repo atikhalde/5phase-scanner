@@ -9,9 +9,11 @@ name: 5-Phase Breakout EMA9/EMA15 Touch + PDC Backtest
 #
 # Read-only, manually-triggered research job. Data comes from the eod2 daily
 # archive (same source as pullback_5phase_backtest.yml) so the ~180-bar
-# 5-phase warmup is always available; --symbols fetches via Dhan/yfinance
-# instead when given. Produces PDF + trades CSV + meta JSON + horizon MD
-# as artifacts; commits nothing.
+# 5-phase warmup is always available, filtered to the SAME universe as the
+# live scanner by default (--universe fulleq = full NSE EQ via
+# full_scanner.load_full_eq_symbols; --symbols overrides the filter).
+# Produces PDF + trades CSV + meta JSON + horizon MD as artifacts;
+# commits nothing.
 
 on:
   workflow_dispatch:
@@ -27,10 +29,18 @@ on:
           - "3"
           - "5"
       symbols:
-        description: "Optional comma-separated symbols (leave blank for the full eod2 universe)"
+        description: "Optional comma-separated symbols (leave blank for the live-scanner fulleq universe)"
         required: false
         default: ""
         type: string
+      universe:
+        description: "Symbol universe for the eod2 scan (fulleq = full NSE EQ, same as the live scanner; nifty500 = NSE 500 list). Ignored when symbols are given."
+        required: false
+        default: "fulleq"
+        type: choice
+        options:
+          - fulleq
+          - nifty500
       require_rally_by_entry:
         description: "Causal Phase-4a gate: rally high must exceed breakout high x1.01 by the entry bar"
         required: false
@@ -97,6 +107,7 @@ jobs:
         env:
           YEARS: ${{ inputs.years || '5' }}
           SYMBOLS: ${{ inputs.symbols }}
+          UNIVERSE: ${{ inputs.universe || 'fulleq' }}
           REQUIRE_RALLY: ${{ inputs.require_rally_by_entry }}
           PRESET: ${{ inputs.preset || 'edge' }}
           MAX_WAIT: ${{ inputs.max_wait_days }}
@@ -108,6 +119,7 @@ jobs:
             --data-dir /tmp/eod2_data/daily
             --years "$YEARS"
             --preset "$PRESET"
+            --universe "$UNIVERSE"
             --out-csv output/backtest/5phase_touch_pdc_trades.csv
             --out-pdf output/backtest/5phase_touch_pdc_report.pdf
             --out-md output/backtest/5phase_touch_pdc_horizon_report.md
@@ -158,7 +170,7 @@ jobs:
           print("## 5-Phase Breakout EMA9/EMA15 Touch + PDC Backtest\n")
           print(f"Window `{meta.get('period', '-')}` | symbols fetched `{meta.get('symbols_fetched', '-')}` "
                 f"| rally-by-entry `{'ON' if p.get('require_rally_by_entry') else 'OFF'}` "
-                f"| preset `{p.get('preset_name', 'edge')}` | max_wait `{p.get('max_wait_days', '-')}`d | hold cap `{p.get('max_hold_days', '-')}`d\n")
+                f"| preset `{p.get('preset_name', 'edge')}` | universe `{(meta.get('universe') or {}).get('kind', '-')}` | max_wait `{p.get('max_wait_days', '-')}`d | hold cap `{p.get('max_hold_days', '-')}`d\n")
           print("Funnel: " + " → ".join(f"{k}={v}" for k, v in fn.items()) + "\n")
           sweep = meta.get("sweep") or []
           if sweep:
