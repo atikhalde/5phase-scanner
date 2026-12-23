@@ -17,3 +17,7 @@ pullback_5phase_trades.csv
 pullback_5phase_trades.meta.json
 pullback_5phase_report.pdf
 alert-inbox/
+output/backtest/5phase_touch_pdc_report.pdf
+output/backtest/5phase_touch_pdc_trades.csv
+output/backtest/5phase_touch_pdc_trades.meta.json
+output/backtest/5phase_touch_pdc_horizon_report.md

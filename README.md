@@ -195,6 +195,59 @@ Honest caveats, in order of importance:
 5. Live setups at cutoff, top winners/losers, return distribution, per-symbol summary
 6. Complete trade register (execution + entry-quality parts) and point-in-time methodology/caveats
 
+### 5. 5-Phase Breakout + EMA9/EMA15 Touch + PDC Backtest (`backtest_5phase_touch_pdc.yml`)
+
+> Port of `atikhalde/flag-and-pole`'s **Gap-Up EMA9/15 Touch + PDC** backtest
+> (`scripts/backtest_gap_touch_pdc.py`, workflow `backtest_gap_touch_pdc.yml`)
+> with exactly one change: **the gap-up signal day is replaced by this repo's
+> 5-phase Phase1–3 breakout.** Everything downstream of the signal day is
+> identical to that engine.
+
+| flag-and-pole gap engine | this engine |
+|---|---|
+| Rule 2: gap-up open in [5%, 7%], Mon/Wed only | **Phase1** anchor: max High 90–180d ago, not broken by CLOSE in last 90d |
+| Rule 3: same-day close ≥ +5% | **Phase2** Dry90 (previous bar) ≥ 8 · **Phase3** Close > Anchor + VolRatio > 1.5 + Close > EMA50 |
+| signal close > ₹100 | signal close > ₹100 (kept) |
+
+Unchanged downstream rules:
+
+- **Rule 4 Touch:** within `max_wait_days` (default 4) sessions of the breakout, the
+  first candle whose Low pierces **both** EMA9 and EMA15.
+- **Rule 5 PDC entry:** the *next* candle must close **above EMA9 and above the touch
+  candle's close** (PDC); entry at that close. No retry on a later touch inside the
+  same window if the touch+1 candle fails (flag-and-pole parity); a touch on the last
+  window day has no room for its PDC candle and is discarded.
+- **SL:** min Low from breakout+1…entry, −0.02% buffer, floored to the 0.05 tick.
+  **Risk band** 5–12% and **hold cap 5d** are the touch_pdc script's effective
+  `opt_*` fallbacks — pass `--min-risk-pct 3 --max-risk-pct 25 --max-hold-days 15`
+  for the production `gap_backtester.py` values. Entry band ₹100–2000.
+- **Trail:** SL static while closes hold EMA9; first close below EMA9 re-anchors the
+  SL below that candle's low (monotonic); SL checked before the trail move on the
+  same candle; gap-through stops fill at the open. Summary reports gross + net of
+  the 0.25% NSE round-trip cost, 10%-allocation and 1%-risk-parity equity curves,
+  and the 5/15/30/50d forward + capped horizon study.
+- **Optional causal Phase-4a gate** (`--require-rally-by-entry`): rally high over
+  breakout+1…entry must exceed breakout-high × 1.01 *by the entry bar* — no
+  look-ahead to the scanner's full 7-day confirmation window. Off by default
+  (the pure signal swap); the CSV always carries `rally_by_entry` for slicing.
+- The Mon/Wed weekday gate and the market-cap filter do **not** carry over (they
+  were gap-day phenomena; `--allowed-breakout-dows Mon,Wed` re-imposes the former).
+
+Outputs: trades CSV + `<stem>.meta.json` (params/summary/funnel), horizon markdown
+(wait × 3d/5d/10d), and a PDF (summary KPIs, horizon page, trade register,
+top-winners gallery). Data modes mirror this repo's other backtests:
+`--data-dir` (eod2 CSVs, used by the workflow; loader pulls 550 extra calendar
+days of warmup so the 180-bar Phase-1 minimum never clips the signal window),
+`--symbols` (Dhan/yfinance dual API), or a full-universe yfinance batch
+(`--years`, `--universe fulleq|nifty500`).
+
+```bash
+python backtest_5phase_touch_pdc.py --data-dir /tmp/eod2_data/daily --years 5
+python backtest_5phase_touch_pdc.py --data-dir ./daily --require-rally-by-entry --max-hold-days 15
+python backtest_5phase_touch_pdc.py --symbols RELIANCE,TCS --years 5
+python -m pytest test_5phase_touch_pdc.py -q
+```
+
 ## Add-on alert: Shake-Low → Green Next Day (2026-09-25)
 
 A **purely additive** 5th alert. Every original phase, condition and alert is
@@ -275,10 +328,13 @@ Tests: `python3 test_alert_dedup.py` (21 checks), `python3 test_alert_outbox.py`
 - `test_shake_green_alert.py` — tests for the Shake-Low → Green Next Day add-on
 - `test_pullback_5phase.py` — tests for the 5-phase pullback hybrid
 - `test_pullback_live_scanner.py` — tests for the live-scanner upgrade (52W/breadth pillars, causal book walker, forming gate, stubbed postclose)
+- `backtest_5phase_touch_pdc.py` — 5-phase breakout + EMA9/EMA15 touch + PDC backtest (flag-and-pole gap_touch_pdc port with the gap signal swapped for Phase1–3)
+- `test_5phase_touch_pdc.py` — offline tests for the touch+PDC engine (signal gates, PDC, SL/trail exits, summary, CLI/PDF end-to-end, workflow wiring)
 - `backtest_5y.py` — 5Y backtest + PDF
 - `.github/workflows/daily_scanner.yml`
 - `.github/workflows/pullback_5phase_backtest.yml` — manual pullback backtest + PDF
 - `.github/workflows/pullback_5phase_alert.yml` — 15:16/16:15 IST pullback alerts
+- `.github/workflows/backtest_5phase_touch_pdc.yml` — manual 5-phase touch+PDC backtest (eod2 data) + PDF/CSV artifacts
 - `workflow_templates/full_scanner.yml` — copy to `.github/workflows/` to enable the full-EQ scan (needs `workflows` permission to commit)
 - `.github/workflows/backtest_5y.yml`
 - `requirements.txt`
@@ -292,6 +348,8 @@ python daily_scanner.py
 python backtest_5y.py
 python -m pytest test_pullback_5phase.py -q
 python pullback_5phase.py --symbols RELIANCE,TCS --explain RELIANCE   # --preset defaults to v2_exact
+python backtest_5phase_touch_pdc.py --data-dir /tmp/eod2_data/daily --years 5
+python -m pytest test_5phase_touch_pdc.py -q
 python pullback_5phase_alert.py --mode digest
 python pullback_5phase_alert.py --mode intraday --dry-run --symbols RELIANCE,TCS
 ```
