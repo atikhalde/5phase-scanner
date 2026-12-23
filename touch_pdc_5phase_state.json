@@ -1,7 +1,7 @@
 {
  "closed": [],
- "last_run": null,
- "last_run_at": null,
+ "last_run": "postclose",
+ "last_run_at": "2026-12-24T00:30:55+05:30",
  "open": [],
  "version": 1
 }
