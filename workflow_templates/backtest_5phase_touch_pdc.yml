@@ -52,13 +52,13 @@ on:
         default: ""
         type: string
       preset:
-        description: "Parameter preset: default = flag-and-pole touch_pdc parity (both-EMA touch, wait<=10, swing SL, EMA9 trail, hold 5); edge = 2026 optimization-study winner (either-EMA touch, rally gate, wait 8-10, wide SL, no trail, hold 10; IS/OOS-validated, see optimize_5phase_touch_pdc.py)"
+        description: "Parameter preset: edge = 2026 optimization-study winner (either-EMA touch, rally gate, wait 8-10, wide SL, no trail, hold 10; IS/OOS-validated, see optimize_5phase_touch_pdc.py); default = flag-and-pole touch_pdc parity (both-EMA touch, wait<=10, swing SL, EMA9 trail, hold 5)"
         required: false
-        default: "default"
+        default: "edge"
         type: choice
         options:
-          - default
           - edge
+          - default
   repository_dispatch:
     types: [backtest_5phase_touch_pdc]
 
@@ -98,7 +98,7 @@ jobs:
           YEARS: ${{ inputs.years || '5' }}
           SYMBOLS: ${{ inputs.symbols }}
           REQUIRE_RALLY: ${{ inputs.require_rally_by_entry }}
-          PRESET: ${{ inputs.preset || 'default' }}
+          PRESET: ${{ inputs.preset || 'edge' }}
           MAX_WAIT: ${{ inputs.max_wait_days }}
           MAX_HOLD: ${{ inputs.max_hold_days }}
           SWEEP: ${{ inputs.sweep }}
@@ -158,7 +158,7 @@ jobs:
           print("## 5-Phase Breakout EMA9/EMA15 Touch + PDC Backtest\n")
           print(f"Window `{meta.get('period', '-')}` | symbols fetched `{meta.get('symbols_fetched', '-')}` "
                 f"| rally-by-entry `{'ON' if p.get('require_rally_by_entry') else 'OFF'}` "
-                f"| preset `{p.get('preset_name', 'default')}` | max_wait `{p.get('max_wait_days', '-')}`d | hold cap `{p.get('max_hold_days', '-')}`d\n")
+                f"| preset `{p.get('preset_name', 'edge')}` | max_wait `{p.get('max_wait_days', '-')}`d | hold cap `{p.get('max_hold_days', '-')}`d\n")
           print("Funnel: " + " → ".join(f"{k}={v}" for k, v in fn.items()) + "\n")
           sweep = meta.get("sweep") or []
           if sweep:
