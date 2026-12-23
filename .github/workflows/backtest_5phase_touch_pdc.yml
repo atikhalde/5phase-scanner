@@ -1,0 +1,210 @@
+name: 5-Phase Breakout EMA9/EMA15 Touch + PDC Backtest
+
+# Port of atikhalde/flag-and-pole's backtest_gap_touch_pdc.yml with the
+# gap-up signal (gap 5-7%, close >= +5%, Mon/Wed) replaced by this repo's
+# 5-phase Phase1-3 breakout. Everything downstream of the signal day is
+# identical to that engine: both-EMA touch within max_wait_days, next-candle
+# PDC entry (>EMA9 and > prior close), swing-low SL -0.02%, risk band
+# 5-12%, EMA9-break trail, hold cap, 0.25% round-trip cost in net stats.
+#
+# Read-only, manually-triggered research job. Data comes from the eod2 daily
+# archive (same source as pullback_5phase_backtest.yml) so the ~180-bar
+# 5-phase warmup is always available; --symbols fetches via Dhan/yfinance
+# instead when given. Produces PDF + trades CSV + meta JSON + horizon MD
+# as artifacts; commits nothing.
+
+on:
+  workflow_dispatch:
+    inputs:
+      years:
+        description: "Historical lookback years for the signal window (1, 2, 3, 5)"
+        required: false
+        default: "5"
+        type: choice
+        options:
+          - "1"
+          - "2"
+          - "3"
+          - "5"
+      symbols:
+        description: "Optional comma-separated symbols (leave blank for the full eod2 universe)"
+        required: false
+        default: ""
+        type: string
+      require_rally_by_entry:
+        description: "Causal Phase-4a gate: rally high must exceed breakout high x1.01 by the entry bar"
+        required: false
+        default: false
+        type: boolean
+      max_wait_days:
+        description: "Bars after the breakout in which the EMA9/EMA15 touch + PDC entry must occur (10 = new default; 4 = legacy gap_touch_pdc)"
+        required: false
+        default: "10"
+        type: string
+      sweep:
+        description: "Also re-run one-factor variants (wait=4 legacy, rally gate, single-EMA touch) for the PDF/meta parameter sweep - slower"
+        required: false
+        default: true
+        type: boolean
+      max_hold_days:
+        description: "Hold cap in sessions (flag-and-pole touch_pdc default 5; production gap engine uses 15)"
+        required: false
+        default: "5"
+        type: string
+  repository_dispatch:
+    types: [backtest_5phase_touch_pdc]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backtest-5phase-touch-pdc
+  cancel-in-progress: false
+
+jobs:
+  backtest-report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt matplotlib
+
+      - name: Fetch NSE daily equity archive
+        run: |
+          set -euo pipefail
+          git clone --depth 1 https://github.com/BennyThadikaran/eod2_data.git /tmp/eod2_data
+          echo "files: $(ls /tmp/eod2_data/daily | wc -l)"
+
+      - name: Run 5-Phase Breakout Touch + PDC Backtest
+        env:
+          YEARS: ${{ inputs.years || '5' }}
+          SYMBOLS: ${{ inputs.symbols }}
+          REQUIRE_RALLY: ${{ inputs.require_rally_by_entry }}
+          MAX_WAIT: ${{ inputs.max_wait_days || '10' }}
+          MAX_HOLD: ${{ inputs.max_hold_days || '5' }}
+          SWEEP: ${{ inputs.sweep }}
+        run: |
+          set -euo pipefail
+          ARGS=(
+            --data-dir /tmp/eod2_data/daily
+            --years "$YEARS"
+            --max-wait-days "$MAX_WAIT"
+            --max-hold-days "$MAX_HOLD"
+            --out-csv output/backtest/5phase_touch_pdc_trades.csv
+            --out-pdf output/backtest/5phase_touch_pdc_report.pdf
+            --out-md output/backtest/5phase_touch_pdc_horizon_report.md
+            --show-trades 20
+          )
+          if [[ -n "$SYMBOLS" ]]; then
+            ARGS+=(--symbols "$SYMBOLS")
+          fi
+          if [[ "$REQUIRE_RALLY" == "true" ]]; then
+            ARGS+=(--require-rally-by-entry)
+          fi
+          if [[ "$SWEEP" == "false" ]]; then
+            ARGS+=(--no-sweep)
+          fi
+          echo "args: ${ARGS[*]}"
+          python backtest_5phase_touch_pdc.py "${ARGS[@]}"
+          if [[ ! -s output/backtest/5phase_touch_pdc_trades.csv ]]; then
+            echo "::warning::no qualifying 5-phase touch+PDC trades - check the funnel in the log"
+          fi
+          if [[ ! -s output/backtest/5phase_touch_pdc_report.pdf ]]; then
+            echo "::warning::no PDF report generated"
+          fi
+
+      - name: Publish Summary to GitHub Actions Job Summary
+        if: success()
+        run: |
+          python - << 'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          from pathlib import Path
+          import pandas as pd
+
+          meta_path = Path("output/backtest/5phase_touch_pdc_trades.meta.json")
+          csv_path = Path("output/backtest/5phase_touch_pdc_trades.csv")
+          if not meta_path.exists():
+              print("## 5-Phase Breakout Touch + PDC Backtest\n\nNo meta produced (run failed before artifacts).")
+              raise SystemExit(0)
+          meta = json.loads(meta_path.read_text())
+          p = meta.get("params", {})
+          s = meta.get("summary", {})
+          fn = meta.get("funnel", {})
+
+          print("## 5-Phase Breakout EMA9/EMA15 Touch + PDC Backtest\n")
+          print(f"Window `{meta.get('period', '-')}` | symbols fetched `{meta.get('symbols_fetched', '-')}` "
+                f"| rally-by-entry `{'ON' if p.get('require_rally_by_entry') else 'OFF'}` "
+                f"| max_wait `{p.get('max_wait_days', '-')}`d | hold cap `{p.get('max_hold_days', '-')}`d\n")
+          print("Funnel: " + " → ".join(f"{k}={v}" for k, v in fn.items()) + "\n")
+          sweep = meta.get("sweep") or []
+          if sweep:
+              print("### Parameter Sweep (true re-runs, net expectancy)\n")
+              print("| Variant | Change | n closed | Win% | AvgNet% | PFnet | IS AvgNet% | OOS AvgNet% |")
+              print("|---|---|---:|---:|---:|---:|---:|---:|")
+              for r in sweep:
+                  an = f"{r['avg_net_pct']:+.2f}%" if r.get("avg_net_pct") is not None else "-"
+                  isn = f"{r['is_avg_net_pct']:+.2f}% (n={r['is_n']})" if r.get("is_avg_net_pct") is not None else "-"
+                  oosn = f"{r['oos_avg_net_pct']:+.2f}% (n={r['oos_n']})" if r.get("oos_avg_net_pct") is not None else "-"
+                  print(f"| **{r['label']}** | {r.get('desc','')} | {r['n_closed']} | {r['win_rate_pct']:.1f}% | {an} | {r['pf_net']:.2f} | {isn} | {oosn} |")
+              print()
+          hcs = meta.get("hold_cap_sweep") or []
+          if hcs:
+              print("### Hold-Cap Sweep (capped replays of headline trades)\n")
+              print("| Cap | n | Win% | AvgGross% | AvgNet%≈ | PF | IS avg% | OOS avg% |")
+              print("|---|---:|---:|---:|---:|---:|---:|---:|")
+              for r in hcs:
+                  def _f(v):
+                      return f"{v:+.2f}%" if v is not None else "-"
+                  print(f"| {r['horizon_d']}d | {r['n']} | {r['win_rate_pct']:.1f}% | {_f(r['avg_gross_pct'])} | {_f(r['avg_net_pct'])} | {r['pf_gross']:.2f} | {_f(r['is_avg_gross_pct'])} | {_f(r['oos_avg_gross_pct'])} |")
+              print()
+          if s.get("closed_trades"):
+              print("| Metric | Value | Metric | Value |")
+              print("|---|---|---|---|")
+              print(f"| **Closed / Open** | `{s['closed_trades']}` / `{s['open_trades']}` | **Win Rate (closed)** | **`{s['closed_win_rate_pct']:.1f}%`** |")
+              print(f"| **Avg Return gross/net** | **`{s['closed_avg_return_pct']:+.2f}%` / `{s['closed_net_avg_return_pct']:+.2f}%`** | **Profit Factor gross/net** | **`{s['closed_profit_factor']:.2f}` / `{s['closed_net_profit_factor']:.2f}`** |")
+              print(f"| **Avg R** | `{s['avg_r_multiple']:+.2f}R` | **Avg Wait / Hold** | `{s['avg_wait_days']:.1f}d / {s['avg_hold_days']:.1f}d` |")
+              print(f"| **SL / EMA-break / Time** | `{s['sl_hits']} / {s['ema_break_exits']} / {s['time_exits']}` | **Net Equity (10% alloc)** | `₹{s['net_final_equity_1l']:,.0f}` (DD `{s['net_max_drawdown_pct']:.2f}%`) |")
+              print()
+          by_year = s.get("by_year", {})
+          if by_year:
+              print("### By Entry Year\n")
+              print("| Year | n | Win% | AvgRet% | PF |")
+              print("|---|---:|---:|---:|---:|")
+              for yr, v in sorted(by_year.items()):
+                  print(f"| {yr} | {v['count']} | {v['win_rate_pct']:.1f}% | {v['avg_return_pct']:+.2f}% | {v['profit_factor']:.2f} |")
+              print()
+
+          if csv_path.exists():
+              df = pd.read_csv(csv_path)
+              if not df.empty:
+                  top = df.sort_values("return_pct", ascending=False).head(10)
+                  print("### Top 10 Trades by Gross Return\n")
+                  print("| Symbol | Breakout | Entry | Entry₹ | SL₹ | Risk% | Wait | Exit | Ret% | R | Outcome |")
+                  print("|---|---|---|---:|---:|---:|---:|---|---:|---:|---|")
+                  for _, r in top.iterrows():
+                      print(f"| **{r['symbol']}** | {r['breakout_date']} | {r['entry_date']} | {float(r['entry_price']):,.2f} | {float(r['sl_price']):,.2f} | {float(r['risk_pct']):.2f}% | {int(r['wait_days'])}d | {r['exit_date']} | {float(r['return_pct']):+.2f}% | {float(r['r_multiple']):+.2f} | {r['outcome']} |")
+                  print()
+          PY
+
+      - name: Upload Backtest PDF Report & Trades CSV
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: 5phase-touch-pdc-backtest-report
+          path: |
+            output/backtest/5phase_touch_pdc_report.pdf
+            output/backtest/5phase_touch_pdc_trades.csv
+            output/backtest/5phase_touch_pdc_trades.meta.json
+            output/backtest/5phase_touch_pdc_horizon_report.md
+          if-no-files-found: warn
+          retention-days: 90
