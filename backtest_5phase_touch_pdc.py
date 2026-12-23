@@ -18,9 +18,10 @@ A faithful port of atikhalde/flag-and-pole's
 Everything downstream of the signal day is IDENTICAL to the gap engine
 (``src/gap_backtester.py`` semantics, ``backtest_gap_touch_pdc.py`` variant):
 
-    Rule 4  TOUCH : within ``max_wait_days`` sessions after the signal, the
-                    first candle whose Low pierces BOTH EMA9 and EMA15
-                    (``Low <= EMA * (1 + tol)`` for both; tol default 0).
+    Rule 4  TOUCH : within ``max_wait_days`` sessions after the signal
+                    (default 10 bars), the first candle whose Low pierces
+                    BOTH EMA9 and EMA15 (``Low <= EMA * (1 + tol)`` for both;
+                    tol default 0).
     Rule 5  PDC   : the NEXT candle after the touch (touch+1, still inside the
                     wait window) must close ABOVE EMA9 AND ABOVE the touch
                     candle's close (prior-day close, "PDC").
@@ -67,10 +68,15 @@ What deliberately does NOT carry over from the gap engine:
     repo has no market-cap source. Price bands above still apply.
 
 Outputs (mirrors the flag-and-pole workflow artifacts):
-  - trades CSV (one row per trade, incl. forward/capped horizon study)
-  - ``<stem>.meta.json`` (params + summary + funnel for the workflow summary)
-  - multi-page PDF: summary KPIs, wait×horizon study, trade tables, and a
-    top-winners chart gallery when data for traded symbols is retained
+  - trades CSV (one row per trade, incl. forward returns at 3/5/10/15d after
+    entry and capped hold-cap replays at 3/5/10/15/30/50/60d)
+  - ``<stem>.meta.json`` (params + summary + funnel + sweep for the workflow)
+  - full multi-page PDF optimization report: KPI summary, signal funnel,
+    3/5/10/15d forward-return study (wait/rally splits), hold-cap sweep,
+    factor slices (wait, rally, risk, breakout volume, Dry90, anchor
+    extension, entry price, entry volume), true re-run parameter sweep
+    (wait window / rally gate / both-EMA rule), equity + drawdown, trade
+    register, and a winners/losers chart gallery when data is retained
   - touch/horizon markdown report (output/backtest/..._horizon_report.md)
 
 Usage:
@@ -95,7 +101,7 @@ import logging
 import math
 import re
 import sys
-from dataclasses import asdict, dataclass, field, fields
+from dataclasses import asdict, dataclass, fields, replace
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
@@ -111,11 +117,12 @@ from scanner import _is_phase3_breakout_bar, prepare_df  # noqa: E402
 
 logger = logging.getLogger("backtest_5phase_touch_pdc")
 
-# Horizon study (flag-and-pole parity): buy-and-hold marks + capped replays.
-FORWARD_HORIZONS: Tuple[int, ...] = (5, 15, 30, 50)
-HOLD_CAP_HORIZONS: Tuple[int, ...] = (5, 15, 30, 50, 60)
-# Extra close-to-close horizons used by the wait x horizon report page.
-PAGE_HORIZONS: Tuple[int, ...] = (3, 5, 10)
+# Horizon study: close-to-close forward returns (buy-and-hold marks) at
+# 3/5/10/15 sessions after entry, plus capped replays of the strategy itself
+# with the time exit forced at each horizon (hold-cap optimization).
+FORWARD_HORIZONS: Tuple[int, ...] = (3, 5, 10, 15, 30, 50)
+HOLD_CAP_HORIZONS: Tuple[int, ...] = (3, 5, 10, 15, 30, 50, 60)
+PAGE_HORIZONS: Tuple[int, ...] = (3, 5, 10, 15)
 
 WARMUP_CALENDAR_DAYS = 550  # >= ~365 trading days >> 180-bar Phase-1 minimum
 
@@ -138,7 +145,7 @@ class TouchPdcParams:
     # Rule 4: EMA touch inside the wait window
     ema_fast: int = 9
     ema_slow: int = 15
-    max_wait_days: int = 4
+    max_wait_days: int = 10
     ema_touch_tolerance_pct: float = 0.0
     require_both_ema_touch: bool = True
 
@@ -217,7 +224,9 @@ class FivePhaseTouchPdcTrade:
     fwd_ret_15d: Optional[float] = None
     fwd_ret_30d: Optional[float] = None
     fwd_ret_50d: Optional[float] = None
+    capped_ret_3d: Optional[float] = None
     capped_ret_5d: Optional[float] = None
+    capped_ret_10d: Optional[float] = None
     capped_ret_15d: Optional[float] = None
     capped_ret_30d: Optional[float] = None
     capped_ret_50d: Optional[float] = None
@@ -672,12 +681,14 @@ def backtest_symbol_5phase_touch_pdc(
                 max_gain_pct=float(sim["mfe_pct"]),
                 hold_days=int(exit_idx - entry_idx),
                 fwd_ret_3d=fwd_page.get("fwd_ret_3d"),
-                fwd_ret_5d=fwd.get("fwd_ret_5d"),
+                fwd_ret_5d=fwd_page.get("fwd_ret_5d", fwd.get("fwd_ret_5d")),
                 fwd_ret_10d=fwd_page.get("fwd_ret_10d"),
-                fwd_ret_15d=fwd.get("fwd_ret_15d"),
+                fwd_ret_15d=fwd_page.get("fwd_ret_15d", fwd.get("fwd_ret_15d")),
                 fwd_ret_30d=fwd.get("fwd_ret_30d"),
                 fwd_ret_50d=fwd.get("fwd_ret_50d"),
+                capped_ret_3d=capped.get("capped_ret_3d"),
                 capped_ret_5d=capped.get("capped_ret_5d"),
+                capped_ret_10d=capped.get("capped_ret_10d"),
                 capped_ret_15d=capped.get("capped_ret_15d"),
                 capped_ret_30d=capped.get("capped_ret_30d"),
                 capped_ret_50d=capped.get("capped_ret_50d"),
@@ -738,9 +749,7 @@ def compute_summary(
     closed_cnt = total - open_cnt
 
     def _pf(arr: np.ndarray) -> float:
-        gp = float(np.sum(arr[arr > 0])) if len(arr) else 0.0
-        gl = float(abs(np.sum(arr[arr <= 0]))) if len(arr) else 0.0
-        return round(gp / gl, 2) if gl > 0 else (99.9 if gp > 0 else 0.0)
+        return _profit_factor(arr)
 
     wins = rets[rets > 0]
     closed_mask = np.array([t.outcome != "OPEN" for t in ordered], dtype=bool)
@@ -846,8 +855,90 @@ def compute_summary(
     }
 
 
+def _profit_factor(values: Any) -> float:
+    arr = np.asarray([v for v in values if v is not None], dtype=float)
+    if len(arr) == 0:
+        return 0.0
+    gp = float(np.sum(arr[arr > 0]))
+    gl = float(abs(np.sum(arr[arr <= 0])))
+    return round(gp / gl, 2) if gl > 0 else (99.9 if gp > 0 else 0.0)
+
+
+def _closed(trades: List[FivePhaseTouchPdcTrade]) -> List[FivePhaseTouchPdcTrade]:
+    return [t for t in trades if t.outcome != "OPEN"]
+
+
+def is_oos_split(trades: List[FivePhaseTouchPdcTrade]) -> Tuple[List[FivePhaseTouchPdcTrade], List[FivePhaseTouchPdcTrade]]:
+    """In-sample / out-of-sample halves: entries before 2024-01-01 vs from
+    2024-01-01 (this repo's convention); falls back to a median-date split
+    when the window does not cover both sides of the cutoff."""
+    before = [t for t in trades if t.entry_date < "2024-01-01"]
+    after = [t for t in trades if t.entry_date >= "2024-01-01"]
+    if before and after:
+        return before, after
+    ordered = sorted(trades, key=lambda t: (t.entry_date, t.symbol))
+    half = len(ordered) // 2
+    if half == 0:
+        return ordered, []
+    return ordered[:half], ordered[half:]
+
+
+def _avg_or_none(values: Iterable[Optional[float]]) -> Optional[float]:
+    vals = [v for v in values if v is not None]
+    return round(float(np.mean(vals)), 4) if vals else None
+
+
+def variant_summary(label: str, desc: str, trades: List[FivePhaseTouchPdcTrade],
+                    funnel: Dict[str, int], cost_pct: float) -> Dict[str, Any]:
+    """One row of the parameter sweep: headline KPIs + IS/OOS expectancy."""
+    closed = _closed(trades)
+    gross = [t.return_pct for t in closed]
+    net = [round(g - float(cost_pct), 4) for g in gross]
+    is_tr, oos_tr = is_oos_split(closed)
+    return {
+        "label": label,
+        "desc": desc,
+        "n_trades": len(trades),
+        "n_closed": len(closed),
+        "breakouts": int(funnel.get("breakouts", 0)),
+        "win_rate_pct": round(float(np.mean(np.asarray(gross) > 0) * 100.0), 1) if gross else 0.0,
+        "avg_gross_pct": _avg_or_none(gross),
+        "avg_net_pct": _avg_or_none(net),
+        "pf_gross": _profit_factor(gross),
+        "pf_net": _profit_factor(net),
+        "avg_r": _avg_or_none([t.r_multiple for t in closed]),
+        "is_n": len(is_tr),
+        "is_avg_net_pct": _avg_or_none([t.return_pct - float(cost_pct) for t in is_tr]),
+        "oos_n": len(oos_tr),
+        "oos_avg_net_pct": _avg_or_none([t.return_pct - float(cost_pct) for t in oos_tr]),
+    }
+
+
+def hold_cap_rows(trades: List[FivePhaseTouchPdcTrade], cost_pct: float) -> List[Dict[str, Any]]:
+    """Hold-cap optimization table from the capped replays: for each forced
+    time-exit horizon, the SAME trades' gross return (stop/trail identical),
+    win rate, profit factor and IS/OOS expectancy."""
+    is_tr, oos_tr = is_oos_split(trades)
+    rows = []
+    for h in HOLD_CAP_HORIZONS:
+        key = f"capped_ret_{h}d"
+        vals = [(t, getattr(t, key)) for t in trades if getattr(t, key) is not None]
+        gross = [v for _, v in vals]
+        rows.append({
+            "horizon_d": h,
+            "n": len(vals),
+            "win_rate_pct": round(float(np.mean(np.asarray(gross) > 0) * 100.0), 1) if gross else 0.0,
+            "avg_gross_pct": _avg_or_none(gross),
+            "avg_net_pct": _avg_or_none([v - float(cost_pct) for v in gross]),
+            "pf_gross": _profit_factor(gross),
+            "is_avg_gross_pct": _avg_or_none([getattr(t, key) for t in is_tr if getattr(t, key) is not None]),
+            "oos_avg_gross_pct": _avg_or_none([getattr(t, key) for t in oos_tr if getattr(t, key) is not None]),
+        })
+    return rows
+
+
 # --------------------------------------------------------------------------- #
-#  Horizon report (wait-days x 3d/5d/10d, plus rally split when informative)
+#  Horizon report (wait-days x 3d/5d/10d/15d, plus rally split when useful)
 # --------------------------------------------------------------------------- #
 def _horizon_stats(trades: List[FivePhaseTouchPdcTrade], key: str) -> Dict[str, Any]:
     vals = [getattr(t, key) for t in trades if getattr(t, key) is not None]
@@ -880,10 +971,12 @@ def horizon_groups(trades: List[FivePhaseTouchPdcTrade]) -> List[Tuple[str, List
 
 
 def build_horizon_markdown(trades: List[FivePhaseTouchPdcTrade]) -> str:
+    horizon_label = " / ".join(f"{h}d" for h in PAGE_HORIZONS)
     lines = [
-        "# 5-Phase Breakout Touch × Holding Period (3d / 5d / 10d) Report",
+        f"# 5-Phase Breakout Touch × Holding Period ({horizon_label}) Report",
         "",
-        "Close-to-close forward returns from the PDC entry close, split by breakout→entry wait.",
+        "Close-to-close forward returns from the PDC entry close (3d/5d/10d/15d), "
+        "split by breakout→entry wait.",
         "",
         "| Group | Horizon | n | Win Rate | Profit Factor | Avg Return | Median Return |",
         "| :--- | :---: | :---: | :---: | :---: | :---: | :---: |",
@@ -914,7 +1007,7 @@ def _rules_text(meta: Dict[str, Any]) -> str:
         "Signal : 5-phase Phase1 anchor (max High 90-180d, unbroken by close 90d) "
         f"+ Dry90(prev)>={p.get('dry_thresh', 8)} + Close>Anchor, "
         f"VolRatio>{p.get('vol_break', 1.5)}, Close>EMA50 | rally-by-entry: {rally}\n"
-        f"Touch  : Low pierces {both} within {p.get('max_wait_days', 4)} session(s) of breakout\n"
+        f"Touch  : Low pierces {both} within {p.get('max_wait_days', 10)} session(s) of breakout\n"
         "Entry  : next candle closes > EMA9 and > prior close (PDC), filled at its close\n"
         f"Stops  : swing-low (signal+1..entry) -{p.get('sl_buffer_pct', 0.02)}% floored to 0.05 tick; "
         f"risk band {p.get('min_risk_pct', 5)}-{p.get('max_risk_pct', 12)}%; "
@@ -940,6 +1033,12 @@ def _render_summary_page(pdf, trades, summary, meta, total_pages):
     fig.text(0.96, 0.94, f"Page 1 / {total_pages}", fontsize=9, color="#64748b", ha="right")
     fig.text(0.04, 0.865, _rules_text(meta), fontsize=8.2, color="#334155",
              va="top", family="monospace")
+    _fn = meta.get("funnel", {}) or {}
+    fig.text(0.04, 0.495,
+             f"Funnel: breakouts={_fn.get('breakouts', 0)} → touch={_fn.get('touch', 0)} "
+             f"→ PDC-pass={_fn.get('pdc_pass', 0)} → trades={_fn.get('trades', 0)}"
+             + (f" · sweep variants={len(meta.get('sweep') or [])}" if meta.get("sweep") else ""),
+             fontsize=9, color="#475569")
 
     s = summary
     rows = [
@@ -1020,7 +1119,8 @@ def _render_horizon_page(pdf, trades, page_num, total_pages):
 
     fig = plt.figure(figsize=(11.69, 8.27))
     fig.patch.set_facecolor("white")
-    fig.text(0.04, 0.94, "WAIT × HOLDING PERIOD (3d / 5d / 10d) — FORWARD RETURNS",
+    _hl = " / ".join(f"{h}d" for h in PAGE_HORIZONS)
+    fig.text(0.04, 0.94, f"WAIT × HOLDING PERIOD ({_hl}) — FORWARD RETURNS",
              fontsize=15, fontweight="bold", color="#0f172a")
     fig.text(0.04, 0.91, "Close-to-close forward returns from the PDC entry close (buy-and-hold marks)",
              fontsize=9, color="#475569")
@@ -1108,10 +1208,7 @@ def _render_trade_table_pages(pdf, trades, start_page_num, total_pages, rows_per
         chunk = ordered[s:s + rows_per_page]
         fig = plt.figure(figsize=(11.69, 8.27))
         fig.patch.set_facecolor("white")
-        fig.text(0.04, 0.94, "TRADE REGISTER — 5-PHASE BREAKOUT → EMA TOUCH → PDC ENTRY",
-                 fontsize=14, fontweight="bold", color="#0f172a")
-        fig.text(0.96, 0.94, f"Page {page} / {total_pages}", fontsize=9, color="#64748b", ha="right")
-        fig.text(0.04, 0.905, f"Trades {s + 1}–{s + len(chunk)} of {len(ordered)} (gross returns)",
+        fig.text(0.04, 0.94, "TRADE R {s + 1}–{s + len(chunk)} of {len(ordered)} (gross returns)",
                  fontsize=9, color="#475569")
         ax = fig.add_axes([0.02, 0.06, 0.96, 0.82])
         ax.axis("off")
@@ -1140,15 +1237,17 @@ def _render_trade_table_pages(pdf, trades, start_page_num, total_pages, rows_per
 def _render_gallery_page(pdf, trades, data_by_symbol, page_num, total_pages, max_charts=6):
     import matplotlib.pyplot as plt
 
-    winners = sorted([t for t in trades if t.outcome != "OPEN"],
-                     key=lambda t: t.return_pct, reverse=True)[:max_charts]
+    closed_ranked = sorted([t for t in trades if t.outcome != "OPEN"],
+                             key=lambda t: t.return_pct, reverse=True)
+    half = max(1, max_charts // 2)
+    winners = closed_ranked[:half] + list(reversed(closed_ranked[-half:])) if closed_ranked else []
     winners = [t for t in winners if t.symbol in data_by_symbol]
     if not winners:
         return page_num
 
     fig, axes = plt.subplots(len(winners), 1, figsize=(11.69, 8.27), squeeze=False)
     fig.patch.set_facecolor("white")
-    fig.suptitle("TOP WINNERS — breakout / touch / PDC entry / SL context",
+    fig.suptitle("TOP WINNERS & LOSERS — breakout / touch / PDC entry / SL context",
                  fontsize=13, fontweight="bold", color="#0f172a", x=0.04, ha="left")
     for ax, t in zip(axes[:, 0], winners):
         df = normalize_daily(data_by_symbol[t.symbol])
@@ -1189,6 +1288,327 @@ def _render_gallery_page(pdf, trades, data_by_symbol, page_num, total_pages, max
     return page_num + 1
 
 
+def _page_header(fig, title, subtitle, page_num, total_pages):
+    fig.text(0.04, 0.94, title, fontsize=15, fontweight="bold", color="#0f172a")
+    if subtitle:
+        fig.text(0.04, 0.905, subtitle, fontsize=9, color="#475569")
+    fig.text(0.96, 0.94, f"Page {page_num} / {total_pages}", fontsize=9, color="#64748b", ha="right")
+
+
+def _styled_table(ax, rows, cols, fontsize=9):
+    tbl = ax.table(cellText=rows, colLabels=cols, loc="center", cellLoc="center")
+    tbl.auto_set_font_size(False)
+    tbl.set_fontsize(fontsize)
+    tbl.scale(1.0, 1.5)
+    for (ri, ci), cell in tbl.get_celld().items():
+        cell.set_edgecolor("#e2e8f0")
+        if ri == 0:
+            cell.set_facecolor("#0f172a")
+            cell.set_text_props(color="white", fontweight="bold")
+    return tbl
+
+
+def _render_funnel_page(pdf, meta, page_num, total_pages):
+    import matplotlib.pyplot as plt
+
+    f = meta.get("funnel", {}) or {}
+    p = meta.get("params", {})
+    wait = p.get("max_wait_days", 10)
+    sig_rej = f.get("signal_le_min_price", 0) + f.get("signal_price_low", 0) + f.get("signal_price_high", 0)
+    entry_rej = f.get("entry_price_low", 0) + f.get("entry_price_high", 0) + f.get("bad_entry", 0)
+    risk_rej = f.get("risk_below_min", 0) + f.get("risk_above_max", 0) + f.get("bad_sl", 0)
+    rally_rej = f.get("rally_fail", 0)
+    stages = [
+        ("Phase-3 breakouts (Stage-1)", f.get("breakouts", 0)),
+        (f"After signal-price gates (rejected {sig_rej})", f.get("breakouts", 0) - sig_rej),
+        (f"Both-EMA touch within {wait}d (rejected no-touch {f.get('no_touch', 0)})", f.get("touch", 0)),
+        (f"Touch with a PDC candle left (rejected edge-touch {f.get('touch_no_room_for_pdc', 0)})",
+         f.get("touch", 0) - f.get("touch_no_room_for_pdc", 0)),
+        (f"PDC pass: next close >EMA9 & >PDC (rejected {f.get('pdc_fail', 0)})", f.get("pdc_pass", 0)),
+        (f"After rally-by-entry gate ({'ON' if p.get('require_rally_by_entry') else 'OFF'}; rejected {rally_rej})",
+         f.get("pdc_pass", 0) - rally_rej),
+        (f"After entry-price band (rejected {entry_rej})", f.get("pdc_pass", 0) - rally_rej - entry_rej),
+        (f"Trades taken after risk band (rejected {risk_rej})", f.get("trades", 0)),
+    ]
+    base = stages[0][1] or 0
+    rows, prev = [], None
+    for label, cnt in stages:
+        pct_base = f"{cnt / base * 100:.1f}%" if base else "-"
+        pct_prev = f"{cnt / prev * 100:.1f}%" if prev else "-"
+        rows.append([label, f"{cnt:,}", pct_base, pct_prev])
+        prev = cnt if cnt else prev
+
+    fig = plt.figure(figsize=(11.69, 8.27))
+    fig.patch.set_facecolor("white")
+    _page_header(fig, "SIGNAL FUNNEL — WHERE BREAKOUTS DIE",
+                 f"Signal window {meta.get('period', '')} · touch window {wait}d · "
+                 "counts are surviving setups at each stage", page_num, total_pages)
+    ax = fig.add_axes([0.04, 0.30, 0.92, 0.55])
+    ax.axis("off")
+    _styled_table(ax, rows, ["Stage", "Surviving", "% of breakouts", "% of previous stage"])
+    fig.text(0.04, 0.16,
+             "Reading: the dominant leak is usually 'no both-EMA touch' — after a strong "
+             "5-phase impulse the\nLow rarely reaches EMA15 within the window. Widen with "
+             "--max-wait-days or --no-require-both-ema-touch\n(see the parameter-sweep page), "
+             "or require the causal rally gate to raise touch quality.",
+             fontsize=9, color="#475569", va="top")
+    pdf.savefig(fig)
+    plt.close(fig)
+
+
+def _render_holdcap_page(pdf, trades, cost_pct, page_num, total_pages):
+    import matplotlib.pyplot as plt
+
+    rows_data = hold_cap_rows(trades, cost_pct)
+    fig = plt.figure(figsize=(11.69, 8.27))
+    fig.patch.set_facecolor("white")
+    _page_header(fig, "HOLD-CAP OPTIMIZATION — CAPPED REPLAYS (3/5/10/15d focus)",
+                 "Same trades, same SL/trail; only the forced time exit moves. "
+                 "Net ≈ gross − cost. IS = entries <2024, OOS = entries ≥2024.",
+                 page_num, total_pages)
+    rows = []
+    for r in rows_data:
+        def _f(v, fmt="{:+.2f}%"):
+            return "-" if v is None else fmt.format(v)
+        rows.append([f"{r['horizon_d']}d", str(r["n"]), f"{r['win_rate_pct']:.1f}%",
+                     _f(r["avg_gross_pct"]), _f(r["avg_net_pct"]), f"{r['pf_gross']:.2f}",
+                     _f(r["is_avg_gross_pct"]), _f(r["oos_avg_gross_pct"])])
+    ax = fig.add_axes([0.04, 0.52, 0.92, 0.34])
+    ax.axis("off")
+    _styled_table(ax, rows, ["Hold cap", "n", "Win%", "Avg gross%", "Avg net%≈", "PF gross",
+                             "IS avg gross%", "OOS avg gross%"])
+    with_vals = [r for r in rows_data if r["avg_gross_pct"] is not None]
+    if with_vals:
+        best = max(with_vals, key=lambda r: (r["pf_gross"], r["avg_gross_pct"]))
+        fig.text(0.04, 0.47,
+                 f"Best horizon by PF: {best['horizon_d']}d (PF {best['pf_gross']:.2f}, "
+                 f"avg {best['avg_gross_pct']:+.2f}%). Check IS and OOS agree in sign before "
+                 "trusting it — a cap that only wins in-sample is curve-fitting.",
+                 fontsize=9, color="#334155", va="top")
+    ax2 = fig.add_axes([0.10, 0.08, 0.80, 0.32])
+    if with_vals:
+        xs = [r["horizon_d"] for r in with_vals]
+        ax2.plot(xs, [r["avg_gross_pct"] for r in with_vals], "o-", color="#2563eb", label="Avg gross%")
+        ax2.plot(xs, [r["avg_net_pct"] for r in with_vals], "o--", color="#16a34a", label="Avg net%≈")
+        ax2.axhline(0, color="#64748b", linewidth=0.8)
+        ax2.set_xticks(xs)
+        ax2.set_xlabel("Hold cap (sessions)")
+        ax2.set_ylabel("Avg return % per trade")
+        ax2.set_title("Expectancy vs hold cap", fontsize=10, fontweight="bold")
+        ax2.grid(linestyle="--", alpha=0.35)
+        ax2.legend(fontsize=8)
+    else:
+        ax2.axis("off")
+    pdf.savefig(fig)
+    plt.close(fig)
+
+
+def _bucket(value: Any, edges: List[float]) -> int:
+    """Index of the bucket [edges[i-1], edges[i]) containing value (-1 if None)."""
+    if value is None:
+        return -1
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return -1
+    if not math.isfinite(v):
+        return -1
+    for i, e in enumerate(edges):
+        if v < e:
+            return i
+    return len(edges)
+
+
+def _bucket_labels(edges: List[float]) -> List[str]:
+    labs, lo = [], "-inf"
+    for e in edges:
+        labs.append(f"{lo}..{e:g}")
+        lo = f"{e:g}"
+    labs.append(f"{lo}+")
+    return labs
+
+
+def _slice_table_rows(closed, factor, buckets):
+    """buckets: list[(label, predicate)] -> table rows [factor,bucket,n,win,avgNet,PF]."""
+    rows = []
+    for label, pred in buckets:
+        sub = [t for t in closed if pred(t)]
+        if not sub:
+            rows.append([factor, label, "0", "-", "-", "-"])
+            continue
+        gross = np.array([t.return_pct for t in sub], dtype=float)
+        net_vals = np.array([t.net_pct for t in sub], dtype=float)  # already cost-deducted
+        rows.append([factor, label, str(len(sub)),
+                     f"{float(np.mean(gross > 0) * 100.0):.1f}%",
+                     f"{float(np.mean(net_vals)):+.2f}%",
+                     f"{_profit_factor(gross):.2f}"])
+    return rows
+
+
+def _factor_definitions(closed):
+    def _b(attr, edges):
+        labs = _bucket_labels(edges)
+        return [(labs[i], (lambda t, i=i, a=attr, e=edges: _bucket(getattr(t, a), e) == i))
+                for i in range(len(labs))]
+
+    page_a = [
+        ("wait_days", [("2", lambda t: t.wait_days == 2), ("3", lambda t: t.wait_days == 3),
+                       ("4", lambda t: t.wait_days == 4), ("5", lambda t: t.wait_days == 5),
+                       ("6-7", lambda t: 6 <= t.wait_days <= 7), ("8-10", lambda t: 8 <= t.wait_days <= 10)]),
+        ("rally_by_entry", [("YES", lambda t: t.rally_by_entry), ("NO", lambda t: not t.rally_by_entry)]),
+        ("touch_ema", [(v, (lambda t, v=v: t.touch_ema == v))
+                       for v in sorted({t.touch_ema for t in closed})]),
+        ("entry_vol", _b("entry_vol_ratio", [0.6, 1.0, 1.5])),
+    ]
+    page_b = [
+        ("risk_pct", _b("risk_pct", [6.0, 8.0, 10.0])),
+        ("vol_break", _b("vol_break", [2.0, 3.0, 5.0])),
+        ("dry90", _b("dry90", [15.0, 30.0])),
+        ("close_vs_anchor%", _b("close_vs_anchor_pct", [2.0, 5.0, 10.0])),
+        ("entry_price₹", _b("entry_price", [200.0, 500.0, 1000.0])),
+        ("brk_day_close%", _b("brk_day_close_pct", [0.0, 5.0, 10.0])),
+    ]
+    return page_a, page_b
+
+
+def _render_factor_pages(pdf, trades, start_page, total_pages):
+    import matplotlib.pyplot as plt
+
+    closed = _closed(trades)
+    page_a, page_b = _factor_definitions(closed)
+    page = start_page
+    for title, groups, chart_factor in [
+        ("FACTOR SLICES — ENTRY QUALITY (closed trades)", page_a, "wait_days"),
+        ("FACTOR SLICES — STRUCTURE (closed trades)", page_b, "risk_pct"),
+    ]:
+        fig = plt.figure(figsize=(11.69, 8.27))
+        fig.patch.set_facecolor("white")
+        _page_header(fig, title,
+                     "AvgNet deducts the run's round-trip cost; PF is on gross returns. "
+                     "Small-n slices are noise — trust only buckets that agree IS/OOS.",
+                     page, total_pages)
+        rows = []
+        for factor, buckets in groups:
+            rows.extend(_slice_table_rows(closed, factor, buckets))
+        ax = fig.add_axes([0.04, 0.42, 0.92, 0.44])
+        ax.axis("off")
+        _styled_table(ax, rows, ["Factor", "Bucket", "n", "Win%", "AvgNet%", "PF"], fontsize=8.5)
+        # Avg-net bar chart for the headline factor of this page.
+        ax2 = fig.add_axes([0.10, 0.08, 0.80, 0.26])
+        chart_buckets = dict(groups)[chart_factor]
+        labels, avgs, ns = [], [], []
+        for label, pred in chart_buckets:
+            sub = [t for t in closed if pred(t)]
+            labels.append(label)
+            ns.append(len(sub))
+            avgs.append(float(np.mean([t.net_pct for t in sub])) if sub else 0.0)
+        if any(ns):
+            x = np.arange(len(labels))
+            colors = ["#16a34a" if v >= 0 else "#dc2626" for v in avgs]
+            ax2.bar(x, avgs, color=colors, edgecolor="#0f172a", linewidth=0.4)
+            ax2.axhline(0, color="#64748b", linewidth=0.8)
+            ax2.set_xticks(x)
+            ax2.set_xticklabels([f"{l}\n(n={n})" for l, n in zip(labels, ns)], fontsize=8)
+            ax2.set_ylabel("Avg net %")
+            ax2.set_title(f"Avg net % by {chart_factor}", fontsize=10, fontweight="bold")
+            ax2.grid(axis="y", linestyle="--", alpha=0.35)
+        else:
+            ax2.axis("off")
+        pdf.savefig(fig)
+        plt.close(fig)
+        page += 1
+    return page
+
+
+def _render_sweep_page(pdf, meta, page_num, total_pages):
+    import matplotlib.pyplot as plt
+
+    rows_data = meta.get("sweep") or []
+    fig = plt.figure(figsize=(11.69, 8.27))
+    fig.patch.set_facecolor("white")
+    _page_header(fig, "PARAMETER SWEEP — TRUE RE-RUNS (factors to optimize)",
+                 "Each row re-runs the full engine with one factor changed (headline hold/risk "
+                 "bands kept). Prefer variants positive on BOTH IS and OOS net expectancy.",
+                 page_num, total_pages)
+    if not rows_data:
+        fig.text(0.04, 0.80,
+                 "Sweep disabled for this run (--no-sweep). Re-run with --sweep to populate "
+                 "wait-window / rally-gate / both-EMA variants.",
+                 fontsize=10, color="#475569")
+        pdf.savefig(fig)
+        plt.close(fig)
+        return
+    rows = []
+    for r in rows_data:
+        def _f(v, fmt="{:+.2f}%"):
+            return "-" if v is None else fmt.format(v)
+        rows.append([r["label"], r.get("desc", ""), str(r["n_closed"]),
+                     f"{r['win_rate_pct']:.1f}%", _f(r["avg_net_pct"]),
+                     f"{r['pf_net']:.2f}", _f(r["is_avg_net_pct"]), _f(r["oos_avg_net_pct"])])
+    ax = fig.add_axes([0.04, 0.55, 0.92, 0.32])
+    ax.axis("off")
+    _styled_table(ax, rows, ["Variant", "Change vs headline", "n closed", "Win%",
+                             "AvgNet%", "PFnet", "IS AvgNet%", "OOS AvgNet%"], fontsize=8.5)
+    ax2 = fig.add_axes([0.10, 0.08, 0.80, 0.40])
+    labels = [r["label"] for r in rows_data]
+    vals = [float(r["avg_net_pct"]) if r["avg_net_pct"] is not None else 0.0 for r in rows_data]
+    x = np.arange(len(labels))
+    colors = ["#16a34a" if v >= 0 else "#dc2626" for v in vals]
+    ax2.bar(x, vals, color=colors, edgecolor="#0f172a", linewidth=0.4)
+    ax2.axhline(0, color="#64748b", linewidth=0.8)
+    ax2.set_xticks(x)
+    ax2.set_xticklabels(labels, fontsize=8.5)
+    ax2.set_ylabel("Avg net % per closed trade")
+    ax2.set_title("Expectancy by variant (net of round-trip cost)", fontsize=10, fontweight="bold")
+    ax2.grid(axis="y", linestyle="--", alpha=0.35)
+    for i, v in enumerate(vals):
+        ax2.text(i, v + (0.08 if v >= 0 else -0.30), f"{v:+.2f}%", ha="center", fontsize=8)
+    pdf.savefig(fig)
+    plt.close(fig)
+
+
+def _render_equity_page(pdf, trades, summary, page_num, total_pages):
+    import matplotlib.pyplot as plt
+
+    fig = plt.figure(figsize=(11.69, 8.27))
+    fig.patch.set_facecolor("white")
+    _page_header(fig, "EQUITY & DRAWDOWN (10% FIXED ALLOCATION)",
+                 "Compounding in entry-date order, matching the summary KPIs. "
+                 "Risk-parity (1%R, 25% cap) finals are on the summary page.",
+                 page_num, total_pages)
+    ordered = sorted(trades, key=lambda t: (t.entry_date, t.symbol))
+    fig.text(0.04, 0.85,
+             f"Gross final ₹{summary['final_equity_1l']:,.0f} (maxDD {summary['max_drawdown_pct']:.2f}%) · "
+             f"Net final ₹{summary['net_final_equity_1l']:,.0f} (maxDD {summary['net_max_drawdown_pct']:.2f}%) · "
+             f"Risk-parity ₹{summary['risk_parity_equity_1l']:,.0f} (maxDD {summary['risk_parity_max_dd_pct']:.2f}%)",
+             fontsize=9.5, color="#334155")
+    ax = fig.add_axes([0.08, 0.42, 0.88, 0.38])
+    ax2 = fig.add_axes([0.08, 0.08, 0.88, 0.26])
+    if ordered:
+        g_eq = n_eq = 100000.0
+        peaks_g = 100000.0
+        gs, ns, dds = [g_eq], [n_eq], [0.0]
+        for t in ordered:
+            g_eq *= (1.0 + 0.10 * (t.return_pct / 100.0))
+            n_eq *= (1.0 + 0.10 * (t.net_pct / 100.0))
+            peaks_g = max(peaks_g, g_eq)
+            gs.append(g_eq); ns.append(n_eq); dds.append((g_eq / peaks_g - 1.0) * 100.0)
+        xs = np.arange(len(gs))
+        ax.plot(xs, gs, color="#2563eb", linewidth=1.4, label="Gross")
+        ax.plot(xs, ns, color="#16a34a", linewidth=1.4, linestyle="--", label="Net of cost")
+        ax.set_ylabel("Equity ₹")
+        ax.set_title("Equity curve (₹100,000 start, 10% per trade)", fontsize=10, fontweight="bold")
+        ax.grid(linestyle="--", alpha=0.35)
+        ax.legend(fontsize=8)
+        ax2.fill_between(xs, dds, 0, color="#dc2626", alpha=0.35)
+        ax2.plot(xs, dds, color="#dc2626", linewidth=1.0)
+        ax2.set_ylabel("Drawdown %")
+        ax2.set_title("Underwater (gross)", fontsize=10, fontweight="bold")
+        ax2.grid(linestyle="--", alpha=0.35)
+    pdf.savefig(fig)
+    plt.close(fig)
+
+
 def build_pdf(trades, summary, meta, data_by_symbol, out_path) -> Path:
     import matplotlib
     matplotlib.use("Agg")
@@ -1199,12 +1619,20 @@ def build_pdf(trades, summary, meta, data_by_symbol, out_path) -> Path:
     rows_per_page = 22
     n_table_pages = (len(trades) + rows_per_page - 1) // rows_per_page if trades else 1
     has_gallery = any(t.symbol in (data_by_symbol or {}) and t.outcome != "OPEN" for t in trades)
-    total_pages = 2 + n_table_pages + (1 if has_gallery else 0)
+    # Fixed study pages: summary, funnel, forward horizons, hold-cap sweep,
+    # factor slices x2, parameter sweep, equity/DD = 8 pages before the register.
+    total_pages = 8 + n_table_pages + (1 if has_gallery else 0)
 
     with PdfPages(out_path) as pdf:
         _render_summary_page(pdf, trades, summary, meta, total_pages=total_pages)
-        _render_horizon_page(pdf, trades, page_num=2, total_pages=total_pages)
-        nxt = _render_trade_table_pages(pdf, trades, start_page_num=3,
+        _render_funnel_page(pdf, meta, page_num=2, total_pages=total_pages)
+        _render_horizon_page(pdf, trades, page_num=3, total_pages=total_pages)
+        _render_holdcap_page(pdf, trades, float(meta.get("params", {}).get("round_trip_cost_pct", 0.25)),
+                             page_num=4, total_pages=total_pages)
+        nxt = _render_factor_pages(pdf, trades, start_page=5, total_pages=total_pages)  # pages 5-6
+        _render_sweep_page(pdf, meta, page_num=nxt, total_pages=total_pages)            # page 7
+        _render_equity_page(pdf, trades, summary, page_num=nxt + 1, total_pages=total_pages)  # page 8
+        nxt = _render_trade_table_pages(pdf, trades, start_page_num=nxt + 2,
                                         total_pages=total_pages, rows_per_page=rows_per_page)
         if has_gallery:
             _render_gallery_page(pdf, trades, data_by_symbol or {},
@@ -1382,7 +1810,8 @@ def _parse_args(argv=None):
                     help="Optional weekday gate for the breakout day, e.g. Mon,Wed (blank = all)")
     ap.add_argument("--ema-fast", type=int, default=9)
     ap.add_argument("--ema-slow", type=int, default=15)
-    ap.add_argument("--max-wait-days", type=int, default=4)
+    ap.add_argument("--max-wait-days", type=int, default=10,
+                    help="Sessions after the breakout in which the EMA touch + PDC entry must occur")
     ap.add_argument("--ema-touch-tolerance-pct", type=float, default=0.0)
     ap.add_argument("--require-both-ema-touch", dest="require_both_ema_touch",
                     action="store_true", default=True)
@@ -1402,6 +1831,9 @@ def _parse_args(argv=None):
     ap.add_argument("--out-md", type=str, default="output/backtest/5phase_touch_pdc_horizon_report.md")
     ap.add_argument("--meta-out", type=str, default="",
                     help="Meta JSON path (default: <out-csv stem>.meta.json)")
+    ap.add_argument("--sweep", dest="sweep", action=argparse.BooleanOptionalAction, default=True,
+                    help="Re-run the engine with one-factor variants (legacy wait=4, rally gate, "
+                         "single-EMA touch) for the PDF/meta optimization sweep (default on)")
     ap.add_argument("--no-pdf", action="store_true")
     ap.add_argument("--show-trades", type=int, default=20)
     return ap.parse_args(argv)
@@ -1500,6 +1932,47 @@ def main(argv=None) -> int:
     summary = compute_summary(all_trades, round_trip_cost_pct=params.round_trip_cost_pct)
     print_console_summary(params, len(frames), all_trades, funnel, summary)
 
+    # ---- parameter sweep: true re-runs with one factor changed ------------- #
+    sweep_rows: List[Dict[str, Any]] = []
+    if args.sweep and frames:
+        from dataclasses import replace as _dc_replace
+        _base_desc = (f"headline: wait≤{params.max_wait_days}d, "
+                      f"{'both EMA9+15' if params.require_both_ema_touch else 'single-EMA'} touch, "
+                      f"rally-by-entry={'ON' if params.require_rally_by_entry else 'OFF'}")
+        sweep_rows.append(variant_summary("headline", _base_desc, all_trades, funnel,
+                                          params.round_trip_cost_pct))
+        _variants = [
+            ("wait4_legacy", "max_wait_days=4 (pre-10bar default)",
+             {"max_wait_days": 4}),
+            ("rally_gate", "require_rally_by_entry=True",
+             {"require_rally_by_entry": True}),
+            ("single_ema_touch", "require_both_ema_touch=False (EMA9 or EMA15)",
+             {"require_both_ema_touch": False}),
+        ]
+        for label, desc, overrides in _variants:
+            vp = _dc_replace(params, **overrides)
+            v_funnel: Dict[str, int] = {}
+            v_trades: List[FivePhaseTouchPdcTrade] = []
+            for sym, df in frames.items():
+                v_trades.extend(backtest_symbol_5phase_touch_pdc(
+                    sym, name_map.get(sym, sym), df, vp,
+                    start_date=start_str, end_date=end_str, funnel=v_funnel,
+                ))
+            sweep_rows.append(variant_summary(label, desc, v_trades, v_funnel,
+                                              params.round_trip_cost_pct))
+            logger.info("sweep %s: %d trades", label, len(v_trades))
+        print("\nParameter sweep (true re-runs, net of round-trip cost):")
+        def _fmt_pct(v: Any) -> str:
+            return f"{v:+.2f}%" if v is not None else "-"
+        for r in sweep_rows:
+            if r["avg_net_pct"] is None:
+                print(f"  {r['label']:<18s} n={r['n_closed']:<5d} (no closed trades)")
+            else:
+                print(f"  {r['label']:<18s} n={r['n_closed']:<5d} win={r['win_rate_pct']:.1f}% "
+                      f"avgNet={_fmt_pct(r['avg_net_pct'])} PFnet={r['pf_net']:.2f} "
+                      f"IS n={r['is_n']} ({_fmt_pct(r['is_avg_net_pct'])}) "
+                      f"OOS n={r['oos_n']} ({_fmt_pct(r['oos_avg_net_pct'])})")
+
     if args.show_trades > 0 and all_trades:
         print(f"\nLatest {min(args.show_trades, len(all_trades))} trades:")
         for t in all_trades[-int(args.show_trades):]:
@@ -1528,6 +2001,9 @@ def main(argv=None) -> int:
         "funnel": funnel,
         "params": asdict(params),
         "summary": summary,
+        "horizons": {"forward_d": list(PAGE_HORIZONS), "capped_d": list(HOLD_CAP_HORIZONS)},
+        "hold_cap_sweep": hold_cap_rows(all_trades, params.round_trip_cost_pct),
+        "sweep": sweep_rows,
     }
     meta_path.write_text(json.dumps(meta, indent=2, default=str), encoding="utf-8")
     print(f"Wrote meta -> {meta_path}")

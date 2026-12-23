@@ -207,7 +207,7 @@ def test_touch_at_window_edge_without_room_for_pdc():
         (125.0, 126.0, 119.0, 120.0, 10_000.0),
         _TOUCH,  # touch on breakout+4 == window end; PDC candle would be +5
     ]
-    trades, funnel = _run(_make_daily(after=after))
+    trades, funnel = _run(_make_daily(after=after), TouchPdcParams(max_wait_days=4))
     assert trades == []
     assert funnel.get("touch_no_room_for_pdc") == 1
 
@@ -315,8 +315,53 @@ def test_forward_and_capped_returns():
     assert t.fwd_ret_3d == pytest.approx(6.42, abs=0.01)   # entry+3 close 116
     assert t.fwd_ret_5d == pytest.approx(7.34, abs=0.01)
     assert t.fwd_ret_10d is None                            # past data end
+    assert t.fwd_ret_15d is None
+    assert t.capped_ret_3d == pytest.approx(6.42, abs=0.01)
     assert t.capped_ret_5d == pytest.approx(7.34, abs=0.01)
+    assert t.capped_ret_10d is None
     assert t.capped_ret_15d is None
+
+
+# Shapes verified against causal EMA9/EMA15 in development: closes stay
+# 125..118 with lows >=117 (no touch), then a touch bar (Low 103, Close 104).
+_NO_TOUCH_8 = [
+    (126.0, 127.0, 124.0, 125.0, 50_000.0), (125.0, 126.0, 123.0, 124.0, 50_000.0),
+    (124.0, 125.0, 122.0, 123.0, 50_000.0), (123.0, 124.0, 121.0, 122.0, 50_000.0),
+    (122.0, 123.0, 120.0, 121.0, 50_000.0), (121.0, 122.0, 119.0, 120.0, 50_000.0),
+    (120.0, 121.0, 118.0, 119.0, 50_000.0), (119.0, 120.0, 117.0, 118.0, 50_000.0),
+]
+_TOUCH_BAR = (110.0, 111.0, 103.0, 104.0, 50_000.0)
+_PDC_BAR = (112.0, 117.0, 111.0, 116.0, 50_000.0)  # Close 116 > EMA9 ~115.5 and > PDC 104
+
+
+def test_touch_within_10_bars_default_window():
+    # Touch at breakout+9, PDC entry at breakout+10 == window end: taken (wait=10).
+    after = _NO_TOUCH_8 + [_TOUCH_BAR, _PDC_BAR]
+    tail = [(116.0, 120.0, 115.0, 119.0, 50_000.0), (119.0, 122.0, 118.0, 121.0, 50_000.0)]
+    trades, funnel = _run(_make_daily(after=after, tail=tail))  # default params: wait=10
+    assert len(trades) == 1
+    t = trades[0]
+    assert t.wait_days == 10
+    assert t.entry_price == 116.0 and t.sl_price == 102.95
+    assert t.risk_pct == pytest.approx(11.25, abs=0.01)
+    assert funnel["touch"] == 1 and funnel["trades"] == 1
+
+
+def test_touch_on_bar_10_has_no_room_for_pdc():
+    # Touch at breakout+10: its PDC candle would be +11, outside the 10-bar window.
+    after = _NO_TOUCH_8 + [(118.0, 119.0, 116.0, 117.0, 50_000.0), _TOUCH_BAR, _PDC_BAR]
+    trades, funnel = _run(_make_daily(after=after, tail=[]))  # default params: wait=10
+    assert trades == []
+    assert funnel.get("touch_no_room_for_pdc") == 1
+
+
+def test_forward_return_15d():
+    tail = [(109.0 + i, 111.0 + i, 108.0 + i, 110.0 + i, 50_000.0) for i in range(16)]
+    trades, _ = _run(_make_daily(tail=tail))
+    t = trades[0]
+    # entry+15 close = 124 -> (124/109 - 1) * 100
+    assert t.fwd_ret_15d == pytest.approx((124.0 / 109.0 - 1.0) * 100.0, abs=0.01)
+    assert t.capped_ret_15d == pytest.approx((124.0 / 109.0 - 1.0) * 100.0, abs=0.01)
 
 
 # --------------------------------------------------------------------------- #
@@ -376,9 +421,19 @@ def test_cli_data_dir_end_to_end(tmp_path):
     meta = (out_csv.with_name("trades.meta.json")).read_text()
     assert '"trades": 2' in meta or '"trades":2' in meta
 
+    import json as _json
+    meta_d = _json.loads(meta)
+    assert [r["label"] for r in meta_d["sweep"]] == [
+        "headline", "wait4_legacy", "rally_gate", "single_ema_touch"]
+    assert meta_d["horizons"]["forward_d"] == [3, 5, 10, 15]
+    assert [r["horizon_d"] for r in meta_d["hold_cap_sweep"]] == [3, 5, 10, 15, 30, 50, 60]
+    assert meta_d["params"]["max_wait_days"] == 10
+
     pdf = tmp_path / "out" / "report.pdf"
     assert pdf.exists() and pdf.stat().st_size > 1000
-    assert "wait=2d" in (tmp_path / "out" / "horizon.md").read_text()
+    md = (tmp_path / "out" / "horizon.md").read_text()
+    assert "wait=2d" in md
+    assert "| ALL (any wait) | 15d |" in md
 
 
 def test_workflow_file_wiring():

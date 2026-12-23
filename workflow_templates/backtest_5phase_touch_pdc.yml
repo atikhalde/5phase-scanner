@@ -37,10 +37,15 @@ on:
         default: false
         type: boolean
       max_wait_days:
-        description: "Sessions after the breakout in which the EMA9/EMA15 touch + PDC entry must occur"
+        description: "Bars after the breakout in which the EMA9/EMA15 touch + PDC entry must occur (10 = new default; 4 = legacy gap_touch_pdc)"
         required: false
-        default: "4"
+        default: "10"
         type: string
+      sweep:
+        description: "Also re-run one-factor variants (wait=4 legacy, rally gate, single-EMA touch) for the PDF/meta parameter sweep - slower"
+        required: false
+        default: true
+        type: boolean
       max_hold_days:
         description: "Hold cap in sessions (flag-and-pole touch_pdc default 5; production gap engine uses 15)"
         required: false
@@ -59,7 +64,7 @@ concurrency:
 jobs:
   backtest-report:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
 
     steps:
       - name: Checkout repository
@@ -85,8 +90,9 @@ jobs:
           YEARS: ${{ inputs.years || '5' }}
           SYMBOLS: ${{ inputs.symbols }}
           REQUIRE_RALLY: ${{ inputs.require_rally_by_entry }}
-          MAX_WAIT: ${{ inputs.max_wait_days || '4' }}
+          MAX_WAIT: ${{ inputs.max_wait_days || '10' }}
           MAX_HOLD: ${{ inputs.max_hold_days || '5' }}
+          SWEEP: ${{ inputs.sweep }}
         run: |
           set -euo pipefail
           ARGS=(
@@ -104,6 +110,9 @@ jobs:
           fi
           if [[ "$REQUIRE_RALLY" == "true" ]]; then
             ARGS+=(--require-rally-by-entry)
+          fi
+          if [[ "$SWEEP" == "false" ]]; then
+            ARGS+=(--no-sweep)
           fi
           echo "args: ${ARGS[*]}"
           python backtest_5phase_touch_pdc.py "${ARGS[@]}"
@@ -137,6 +146,27 @@ jobs:
                 f"| rally-by-entry `{'ON' if p.get('require_rally_by_entry') else 'OFF'}` "
                 f"| max_wait `{p.get('max_wait_days', '-')}`d | hold cap `{p.get('max_hold_days', '-')}`d\n")
           print("Funnel: " + " → ".join(f"{k}={v}" for k, v in fn.items()) + "\n")
+          sweep = meta.get("sweep") or []
+          if sweep:
+              print("### Parameter Sweep (true re-runs, net expectancy)\n")
+              print("| Variant | Change | n closed | Win% | AvgNet% | PFnet | IS AvgNet% | OOS AvgNet% |")
+              print("|---|---|---:|---:|---:|---:|---:|---:|")
+              for r in sweep:
+                  an = f"{r['avg_net_pct']:+.2f}%" if r.get("avg_net_pct") is not None else "-"
+                  isn = f"{r['is_avg_net_pct']:+.2f}% (n={r['is_n']})" if r.get("is_avg_net_pct") is not None else "-"
+                  oosn = f"{r['oos_avg_net_pct']:+.2f}% (n={r['oos_n']})" if r.get("oos_avg_net_pct") is not None else "-"
+                  print(f"| **{r['label']}** | {r.get('desc','')} | {r['n_closed']} | {r['win_rate_pct']:.1f}% | {an} | {r['pf_net']:.2f} | {isn} | {oosn} |")
+              print()
+          hcs = meta.get("hold_cap_sweep") or []
+          if hcs:
+              print("### Hold-Cap Sweep (capped replays of headline trades)\n")
+              print("| Cap | n | Win% | AvgGross% | AvgNet%≈ | PF | IS avg% | OOS avg% |")
+              print("|---|---:|---:|---:|---:|---:|---:|---:|")
+              for r in hcs:
+                  def _f(v):
+                      return f"{v:+.2f}%" if v is not None else "-"
+                  print(f"| {r['horizon_d']}d | {r['n']} | {r['win_rate_pct']:.1f}% | {_f(r['avg_gross_pct'])} | {_f(r['avg_net_pct'])} | {r['pf_gross']:.2f} | {_f(r['is_avg_gross_pct'])} | {_f(r['oos_avg_gross_pct'])} |")
+              print()
           if s.get("closed_trades"):
               print("| Metric | Value | Metric | Value |")
               print("|---|---|---|---|")

@@ -211,8 +211,9 @@ Honest caveats, in order of importance:
 
 Unchanged downstream rules:
 
-- **Rule 4 Touch:** within `max_wait_days` (default 4) sessions of the breakout, the
-  first candle whose Low pierces **both** EMA9 and EMA15.
+- **Rule 4 Touch:** within `max_wait_days` (**default 10 bars**; `--max-wait-days 4`
+  restores the legacy gap_touch_pdc window) of the breakout, the first candle whose
+  Low pierces **both** EMA9 and EMA15.
 - **Rule 5 PDC entry:** the *next* candle must close **above EMA9 and above the touch
   candle's close** (PDC); entry at that close. No retry on a later touch inside the
   same window if the touch+1 candle fails (flag-and-pole parity); a touch on the last
@@ -225,7 +226,8 @@ Unchanged downstream rules:
   SL below that candle's low (monotonic); SL checked before the trail move on the
   same candle; gap-through stops fill at the open. Summary reports gross + net of
   the 0.25% NSE round-trip cost, 10%-allocation and 1%-risk-parity equity curves,
-  and the 5/15/30/50d forward + capped horizon study.
+  **forward returns at 3d/5d/10d/15d after entry** and capped hold-cap replays at
+  3/5/10/15/30/50/60d.
 - **Optional causal Phase-4a gate** (`--require-rally-by-entry`): rally high over
   breakout+1…entry must exceed breakout-high × 1.01 *by the entry bar* — no
   look-ahead to the scanner's full 7-day confirmation window. Off by default
@@ -233,9 +235,16 @@ Unchanged downstream rules:
 - The Mon/Wed weekday gate and the market-cap filter do **not** carry over (they
   were gap-day phenomena; `--allowed-breakout-dows Mon,Wed` re-imposes the former).
 
-Outputs: trades CSV + `<stem>.meta.json` (params/summary/funnel), horizon markdown
-(wait × 3d/5d/10d), and a PDF (summary KPIs, horizon page, trade register,
-top-winners gallery). Data modes mirror this repo's other backtests:
+Outputs: trades CSV + `<stem>.meta.json` (params/summary/funnel/hold-cap sweep/
+parameter sweep), horizon markdown (wait × 3d/5d/10d/15d), and a **full PDF
+optimization report**: KPI summary → signal funnel (where breakouts die) →
+3/5/10/15d forward returns (wait/rally splits) → hold-cap optimization with
+IS/OOS → factor slices (wait, rally, touch type, entry volume, risk %,
+breakout volume, Dry90, anchor extension, entry price, breakout-day gain) →
+**parameter sweep with true re-runs** (headline 10-bar vs legacy wait=4,
+rally gate, single-EMA touch; `--no-sweep` disables) → equity/drawdown →
+trade register → winners/losers gallery. Data modes mirror this repo's other
+backtests:
 `--data-dir` (eod2 CSVs, used by the workflow; loader pulls 550 extra calendar
 days of warmup so the 180-bar Phase-1 minimum never clips the signal window),
 `--symbols` (Dhan/yfinance dual API), or a full-universe yfinance batch
