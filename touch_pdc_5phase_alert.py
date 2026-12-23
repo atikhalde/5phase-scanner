@@ -29,8 +29,10 @@ Modes (mirroring pullback_5phase_alert.py):
   --mode explain    engine trade list + funnel for --symbols (no alerts)
   --mode digest     open book + closed scorecard (0 API calls)
 
-Isolation: reads universe + history via daily_scanner helpers (Dhan primary,
-yfinance fallback) or --data-dir CSVs. Writes ONLY the state file plus the
+Isolation: reads the full NSE universe (full_scanner.load_full_eq_symbols:
+live EQUITY_L.csv -> local cache -> dhan_security_map.json -> Nifty500
+fallback) and history via daily_scanner helpers (Dhan primary, yfinance
+fallback) or --data-dir CSVs. Writes ONLY the state file plus the
 optional .alert-state alert outbox (shared dedup registry owned by the
 notification job, exactly like the pullback/daily/full scanner workflows).
 
@@ -79,8 +81,8 @@ from daily_scanner import (
     is_fresh,
     ist_now,
     ist_today,
-    load_nifty500_symbols,
 )
+from full_scanner import load_full_eq_symbols
 from scanner import prepare_df
 from telegram_helper import (
     format_touchpdc_confirm,
@@ -496,7 +498,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--mode", type=str, default="auto",
                     choices=["auto", "intraday", "postclose", "explain", "digest"])
     ap.add_argument("--symbols", type=str, default="",
-                    help="Comma-separated subset (default: Nifty500)")
+                    help="Comma-separated subset (default: full NSE universe)")
     ap.add_argument("--preset", type=str,
                     default=os.getenv("TOUCHPDC_PRESET") or "edge",
                     choices=list(PRESET_CHOICES),
@@ -533,7 +535,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.symbols:
         symbols = [s.strip().upper().replace(".NS", "") for s in args.symbols.split(",") if s.strip()]
     else:
-        symbols = load_nifty500_symbols()
+        symbols = load_full_eq_symbols()
     max_syms = os.getenv("MAX_SYMBOLS")
     if max_syms and not args.symbols:
         try:

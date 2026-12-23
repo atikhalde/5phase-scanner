@@ -299,7 +299,9 @@ Full studies: `python optimize_5phase_touch_pdc.py --data-dir /tmp/eod2_data/dai
 #### Live scanner (`touch_pdc_5phase_alert.py` + workflow `touch_pdc_5phase_alert.yml`)
 
 Postclose/intraday companion running the **same engine** (`edge` preset by
-default) over the Nifty500 universe via Dhan/yfinance — discovery is
+default) over the **same universe as the Full NSE EQ 5-Phase Scanner**
+(EQUITY_L via `full_scanner.load_full_eq_symbols`, identical fallback
+chain) via Dhan/yfinance — discovery is
 `backtest_symbol_5phase_touch_pdc` itself, so live signals are exactly the
 backtest's trades:
 
