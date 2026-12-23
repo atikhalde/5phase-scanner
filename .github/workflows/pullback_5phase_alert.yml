@@ -1,19 +1,29 @@
 name: Pullback 2-3 Candle Entry (5-Phase Hybrid Alert)
 
-# Live Stage-2 execution alert for the 5-Phase + 2-3 Candle Pullback V2 Hybrid
-# (pullback_5phase_alert.py).
+# Live Stage-2 execution alert for the 5-Phase + 2-3 Candle Pullback
+# (pullback_5phase_alert.py) — the weekly repo's V2 pullback_entry_alert
+# with the Stage-1 anchor swapped: 26W weekly breakout -> 5-phase Phase1+2+3.
 #
-#   Anchor   Fresh 5-phase Phase1+2+3 breakouts (scanner.py parity)
+#   Anchor   Fresh 5-phase Phase1+2+3 breakouts (scanner.py parity):
+#            anchor 90-180d old, Dry90>=8, Close>Anchor + Vol>1.5x + Close>EMA50
 #   Entry    Green buyer-rejection Turn Candle strictly on Candle +2 or +3
-#            (CLV>=0.60, PB_Vol<=0.85x Brk_Vol, Turn_Vol>=0.85x PB_Vol,
-#             depth<=1.8xATR, hold breakout low, undercut<=-4% vs anchor,
-#             ATR% [2.3%,5.5%], rally-by-entry x1.01)
+#            (weekly V2 verbatim, preset v2_live: CLV>=0.60,
+#             PB_Vol<=0.85x Brk_Vol, Turn_Vol>=0.85x PB_Vol, depth<=1.8xATR,
+#             hold breakout low, undercut<=-4% vs anchor, ATR% [2.3%,5.5%],
+#             true-52W proximity, entry-session breadth >=42%)
 #   Stop     TightStruct = max(Entry - 1.75*ATR, PB_Low - 0.35*ATR) <= 6.5% risk
 #   Exit     35% @ +1.40R (runner SL -> -0.50R) + 65% Chandelier (High - 3.8*ATR)
 #
 # Two scheduled slots (Mon-Fri):
-#   09:46 UTC = 15:16 IST - INTRADAY forming turn (pre-close, still fillable)
-#   10:45 UTC = 16:15 IST - POSTCLOSE confirm + runner/exit tracking
+#   09:46 UTC = 15:16 IST - INTRADAY forming turn (>=14:45 IST window,
+#                           pre-close, still fillable) + open-book TP1/SL touch
+#   10:45 UTC = 16:15 IST - POSTCLOSE confirm + causal book stepping (TP1 /
+#                           Chandelier-lock / exit alerts)
+#
+# Preset defaults to v2_live (weekly V2 verbatim on the 5-phase anchor).
+# NOTE: v2_live is not yet backtest-measured on this anchor — run
+# pullback_5phase_backtest.yml with preset v2_live to measure it; use
+# v2_exact / v2_edge here for the measured variants.
 #
 # Reads universe + history via Dhan/yfinance; commits ONLY
 # pullback_5phase_state.json. Telegram delivery is serialized through the
@@ -33,6 +43,11 @@ on:
       symbols:
         description: "Comma-separated symbol subset (blank = Nifty500)"
         type: string
+        default: ""
+      preset:
+        description: "Pullback preset (blank = v2_live, the live default)"
+        type: choice
+        options: ["", "v2_live", "v2_exact", "v2_edge", "v2", "v2_buffered", "v1"]
         default: ""
       dry_run:
         description: "Print alerts instead of sending to Telegram"
@@ -56,7 +71,7 @@ permissions:
 jobs:
   pullback-alert:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90    # Nifty500 two-pass discovery (breadth needs every frame)
     steps:
       - uses: actions/checkout@v4
         with:
@@ -73,7 +88,7 @@ jobs:
       - name: Verify pullback logic
         run: |
           pip install "pytest>=8.0,<10.0"
-          python -m pytest test_pullback_5phase.py -q
+          python -m pytest test_pullback_5phase.py test_pullback_live_scanner.py -q
 
       - name: Compute IST session context
         id: ctx
@@ -104,6 +119,10 @@ jobs:
           ALERT_DEDUP: '1'
           INPUT_MODE: ${{ inputs.mode || github.event.client_payload.mode }}
           INPUT_SYMBOLS: ${{ inputs.symbols || github.event.client_payload.symbols }}
+          INPUT_PRESET: ${{ inputs.preset || github.event.client_payload.preset }}
+          # Live preset (weekly V2 verbatim on the 5-phase anchor); the manual
+          # preset input / repository_dispatch payload override it.
+          PULLBACK_PRESET: ${{ inputs.preset || github.event.client_payload.preset || 'v2_live' }}
           INPUT_DRY_RUN: ${{ inputs.dry_run || github.event.client_payload.dry_run }}
           INPUT_FORCE: ${{ inputs.force || github.event.client_payload.force }}
         run: |

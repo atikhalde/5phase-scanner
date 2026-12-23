@@ -458,5 +458,12 @@ def test_workflow_and_cli_default_to_v2_exact():
         assert p in opts, f"workflow should still expose {p}"
     assert "--full-study" in wf, "manual workflow keeps the full study enabled"
 
+    # Live scanner defaults to the live preset (v2_live = weekly V2 verbatim
+    # incl. 52W+breadth pillars on the 5-phase anchor), overridable via
+    # --preset / $PULLBACK_PRESET. The *backtest* default above stays v2_exact
+    # so the measured 73-trade baseline remains the research reference.
+    from pullback_5phase import DEFAULT_LIVE_PRESET
+    assert DEFAULT_LIVE_PRESET == "v2_live"
     alert = (Path(__file__).parent / "pullback_5phase_alert.py").read_text()
-    assert "default=DEFAULT_PRESET" in alert, "live alert must default to the same preset"
+    assert "PULLBACK_PRESET" in alert and "DEFAULT_LIVE_PRESET" in alert, \
+        "live alert must default to v2_live (env-overridable)"

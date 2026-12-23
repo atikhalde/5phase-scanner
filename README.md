@@ -70,11 +70,11 @@ python full_scanner.py
 **Default preset is `v2_exact`** — the weekly repo's V2 pullback rules verbatim (no Phase-4a rally rule) with only the breakout condition swapped for the 5-phase anchor: **73 trades, 46.6% win, +2.45% expectancy, PF 1.99**. The tables further down keep documenting the earlier `v2` hybrid (32 trades, +5.45%) for comparison; `v2_edge` (87 trades, +5.23%, PF 3.12) is the optimized variant.
 
 - **Stage-1 (anchor, `scanner.py` parity):** Phase1 anchor 90–180d + Dry90≥8 + Phase3 `Close>Anchor + Vol>1.5x + Close>EMA50`. The `v2` hybrid additionally requires a Phase4a rally (`high > breakout_high×1.01`) **by the entry bar**; the default `v2_exact` does not (`v2_norally` is the disclosed look-ahead 7-day-window research variant).
-- **Stage-2 (pullback, ported from weekly V2):** 1–2 dry pullback candles, then green **turn** on candle +2/+3: `Close>Open`, `CLV≥0.60`, depth `≤1.8×ATR`, hold breakout low, undercut `≤4%` vs anchor, `PB_Vol≤0.85×Brk_Vol`, `Turn_Vol≥0.85×PB_Vol`, `ATR% 2.3–5.5%`. No 52W/breadth filters (kept 5-phase Dry90/EMA50/VolRatio instead).
+- **Stage-2 (pullback, ported from weekly V2):** 1–2 dry pullback candles, then green **turn** on candle +2/+3: `Close>Open`, `CLV≥0.60`, depth `≤1.8×ATR`, hold breakout low, undercut `≤4%` vs anchor, `PB_Vol≤0.85×Brk_Vol`, `Turn_Vol≥0.85×PB_Vol`, `ATR% 2.3–5.5%`. The research presets (`v2_exact`/`v2`/`v2_edge`) have no 52W/breadth filters (kept 5-phase Dry90/EMA50/VolRatio instead); the **live preset `v2_live`** restores weekly's two anchor-agnostic pillars — true-52W proximity and entry-session breadth `≥42%` — so it is weekly V2 *verbatim* with only the anchor swapped. `v2_live` is **not yet measured on the 5-phase anchor**: run `pullback_5phase.py --preset v2_live` (or the backtest workflow, preset `v2_live`) before trusting it live. Full analysis: **`PULLBACK_LIVE_SCANNER.md`**.
 - **Exits (V2 asymmetric, gap-aware, 0.22% cost):** `TightStruct` stop `max(E−1.75×ATR, PB_Low−0.35×ATR)` ≤6.5% risk → **35% @ +1.40R** (runner to −0.50R) → **65% Chandelier `High−3.8×ATR`** after +2.0R (120d cap) + `Close<PB_Low` / 12d stall exits.
-- **Backtest:** `python pullback_5phase.py --data-dir /tmp/eod2_data/daily --compare-matrix --csv-out pullback_5phase_trades.csv --pdf-out pullback_5phase_report.pdf   # --preset defaults to v2_exact` (workflow: `pullback_5phase_backtest.yml`, manual).
-- **Live alert:** `python pullback_5phase_alert.py --mode intraday|postclose|explain|digest` (workflow: `pullback_5phase_alert.yml`, **15:16 IST forming** + **16:15 IST confirm/tracking**). Book in `pullback_5phase_state.json`; Telegram dedup via shared `alert_state.py`.
-- **Tests:** `python -m pytest test_pullback_5phase.py -q`
+- **Backtest:** `python pullback_5phase.py --data-dir /tmp/eod2_data/daily --compare-matrix --csv-out pullback_5phase_trades.csv --pdf-out pullback_5phase_report.pdf   # --preset defaults to v2_exact` (workflow: `pullback_5phase_backtest.yml`, manual; `v2_live` selectable).
+- **Live alert:** `python pullback_5phase_alert.py --mode intraday|postclose|explain|digest` (workflow: `pullback_5phase_alert.yml`, **15:16 IST forming (≥14:45 IST window)** + **16:15 IST confirm/tracking**). Defaults to preset **`v2_live`** (`--preset` / `$PULLBACK_PRESET` overrides; use `v2_exact`/`v2_edge` for the measured variants). Causal bar-by-bar book stepping (`step_open_trade`, weekly parity), breadth computed from the discovery frames, shared Telegram dedup via `alert_state.py`. Book in `pullback_5phase_state.json`.
+- **Tests:** `python -m pytest test_pullback_5phase.py test_pullback_live_scanner.py -q`
 
 **Measured baseline** — full NSE archive (`eod2_data`, 2,057 symbols with ≥200 bars), breakouts from 2021-01-01 to 2026-12-17, **`--preset v2` (hybrid, no longer the default)**, `--full-study`:
 
@@ -263,7 +263,8 @@ Tests: `python3 test_alert_dedup.py` (21 checks), `python3 test_alert_outbox.py`
 - `daily_scanner.py` — daily watchlist + live alerts (Nifty500)
 - `full_scanner.py` — same logic, FULL NSE EQ (~2000 symbols); standalone, reuses `scanner.py`/`daily_scanner.py`/`telegram_helper.py` without modifying them
 - `pullback_5phase.py` — 5-phase + 2–3 candle pullback backtest engine (V2 hybrid)
-- `pullback_5phase_alert.py` — live pullback scanner/alert (intraday forming + postclose confirm + runner tracking)
+- `pullback_5phase_alert.py` — live pullback scanner/alert (intraday forming ≥14:45 IST + postclose confirm + causal runner tracking; default preset `v2_live`)
+- `PULLBACK_LIVE_SCANNER.md` — analysis of the weekly V2 backtest PDF + weekly live scanner, the anchor-swap mapping, and live-scanner operations
 - `pullback_5phase_pdf.py` — pullback backtest PDF report
 - `pullback_5phase_state.json` — live pullback book (open/closed trades; written by the alert workflow)
 - `telegram_helper.py` — Telegram sender (+ pullback formatters)
@@ -273,6 +274,7 @@ Tests: `python3 test_alert_dedup.py` (21 checks), `python3 test_alert_outbox.py`
 - `test_alert_outbox.py` — cross-run and cross-workflow outbox deduplication tests
 - `test_shake_green_alert.py` — tests for the Shake-Low → Green Next Day add-on
 - `test_pullback_5phase.py` — tests for the 5-phase pullback hybrid
+- `test_pullback_live_scanner.py` — tests for the live-scanner upgrade (52W/breadth pillars, causal book walker, forming gate, stubbed postclose)
 - `backtest_5y.py` — 5Y backtest + PDF
 - `.github/workflows/daily_scanner.yml`
 - `.github/workflows/pullback_5phase_backtest.yml` — manual pullback backtest + PDF

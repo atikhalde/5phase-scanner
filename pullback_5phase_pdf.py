@@ -526,8 +526,11 @@ def build_pullback_pdf(df: pd.DataFrame, out_path: str | Path,
          f"strictly on candles ({bars_s}) (green close, CLV ≥ {_f(params_meta.get('min_turn_clv'), 2)}, "
          f"TurnVol ≥ {_f(params_meta.get('min_turn_vol_ratio'), 2)}× PB Vol)"),
         ("Conviction &amp; Regime",
-         f"Rally &gt; breakout ×{_f(params_meta.get('rally_mult'), 2)} "
-         f"({'by entry' if params_meta.get('require_rally_by_entry', True) else 'within 7d'}), "
+         (f"Rally &gt; breakout ×{_f(params_meta.get('rally_mult'), 2)} "
+          f"({'by entry' if params_meta.get('require_rally_by_entry', True) else 'within 7d'}), "
+          if params_meta.get('require_rally', True) else "No Phase-4a rally rule (weekly V2), ")
+         + f"52W required={bool(params_meta.get('require_52w'))}, "
+         f"Breadth &gt;EMA50 ≥ {_f(params_meta.get('min_market_breadth_pct'), 0)}%, "
          f"ATR% in [{_f(params_meta.get('min_atr_pct'), 1)}%, {_f(params_meta.get('max_atr_pct'), 1)}%], "
          f"PB depth ≤ {_f(params_meta.get('max_pullback_atr'), 1)}× ATR, "
          f"PB Vol ≤ {_f(params_meta.get('max_pb_vol_ratio'), 2)}× breakout, "

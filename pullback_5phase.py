@@ -36,6 +36,9 @@ after entry; gaps fill at open; same-bar stop+target resolves as stop.
 
 Usage:
     python pullback_5phase.py --data-dir /tmp/eod2_data/daily --preset v2
+    python pullback_5phase.py --data-dir /tmp/eod2_data/daily --preset v2_live
+        # live preset: weekly V2 verbatim (incl. 52W + breadth>=42%) on the
+        # 5-phase anchor -- measure this before trusting the live scanner.
     python pullback_5phase.py --symbols RELIANCE,TCS --preset v2 --explain RELIANCE
     python pullback_5phase.py --data-dir /tmp/eod2_data/daily --compare-matrix
 """
@@ -63,8 +66,11 @@ ROOT = Path(__file__).resolve().parent
 log = logging.getLogger("pullback_5phase")
 
 HORIZONS = (1, 3, 5, 10, 20)
-PRESET_CHOICES = ("v2_exact", "v2", "v2_edge", "v2_buffered", "v2_single", "v2_norally", "v1")
+PRESET_CHOICES = ("v2_exact", "v2_live", "v2", "v2_edge", "v2_buffered", "v2_single", "v2_norally", "v1")
 DEFAULT_PRESET = "v2_exact"   # weekly V2 rules verbatim + 5-phase breakout anchor
+# Live-scanner preset: v2_exact plus the two anchor-agnostic weekly V2 pillars
+# (true-52W proximity + causal market breadth >= 42%). See PULLBACK_LIVE_SCANNER.md.
+DEFAULT_LIVE_PRESET = "v2_live"
 DEFAULT_CAPITAL = 100000.0
 
 
@@ -103,9 +109,17 @@ class PullbackParams:
     max_chase_above_peak_pct: float = 3.0
     min_turn_vol_ratio: float = 0.85
 
-    # Volatility filter (Goldilocks, from weekly V2; no 52W/breadth in hybrid)
+    # Volatility filter (Goldilocks, from weekly V2)
     min_atr_pct: float = 2.3
     max_atr_pct: float = 5.5
+
+    # Anchor-agnostic weekly V2 pillars (only enabled by the v2_live preset;
+    # every pre-existing preset keeps these off / 0 so its measured numbers
+    # are unchanged). 52W: breakout close above the prior-252-session high,
+    # or the 5-phase anchor itself within 1.5% of it. Breadth: causal
+    # % of the scanned universe with Close > EMA50 on the ENTRY session.
+    require_52w: bool = False
+    min_market_breadth_pct: float = 0.0
 
     # Stop-loss
     stop_mode: str = "tight_struct"         # "atr" | "tight_struct" | "pb_low_atr" | "brk_low" | "pb_low"
@@ -158,7 +172,7 @@ class PullbackParams:
                 scale_out_weight=0.0,
                 time_stop_sessions=90,
             )
-        if p in ("v2", "v2_edge", "v2_exact", "v2_buffered", "v2_single", "v2_norally"):
+        if p in ("v2", "v2_edge", "v2_exact", "v2_live", "v2_buffered", "v2_single", "v2_norally"):
             base = cls(
                 preset_name=p,
                 entry_mode="turn",
@@ -213,6 +227,19 @@ class PullbackParams:
                 # (this repo's addition, in either window form) is switched off --
                 # that is the only difference vs `v2`.
                 base.require_rally = False
+            elif p == "v2_live":
+                # The live-scanner preset: weekly V2 *verbatim* (all four
+                # pillars) with ONLY the Stage-1 anchor swapped 26W -> 5-phase.
+                # v2_exact dropped the 52W and breadth pillars; v2_live restores
+                # them because neither depends on the anchor definition --
+                # both are entry-session regime/level filters in weekly's
+                # evaluate_pullback_event. This is the exact rule set behind
+                # the attached weekly backtest PDF (60.0% win, +5.46%, PF 3.96
+                # on the 26W anchor; NOT yet measured on the 5-phase anchor --
+                # run pullback_5phase.py --preset v2_live to measure it).
+                base.require_rally = False
+                base.require_52w = True
+                base.min_market_breadth_pct = 42.0
             elif p == "v2_buffered":
                 # Geometry-only experiment: identical V2 rules, plus a 0.15 ATR
                 # tolerance below the breakout-bar low (ported from the weekly repo).
@@ -242,6 +269,11 @@ class BreakoutEvent:
     vol_break: float          # VolRatio on breakout bar (= RVOL)
     atr14: float
     vol_sma20: float
+    # Prior-252-session high strictly before the breakout bar (daily analogue
+    # of weekly's level_52w from prior weekly bars), and the weekly-V2
+    # true-52W test: brk_close > level_52w OR anchor_high >= 0.985*level_52w.
+    level_52w: float = 0.0
+    is_52w: bool = False
 
 
 @dataclass
@@ -302,6 +334,9 @@ class PullbackTrade:
     rally_confirmed: str = "yes"
     rally_high: float | None = None
     fwd: dict[int, float] = field(default_factory=dict)
+    level_52w: float = 0.0
+    is_52w: bool = False
+    market_breadth_pct: float | None = None
 
 
 # --------------------------------------------------------------------------- #
@@ -364,6 +399,39 @@ def causal_daily_features(daily: pd.DataFrame) -> dict[str, Any]:
     }
 
 
+def compute_universe_breadth_from_feats(
+    feats_by_sym: dict[str, dict[str, Any]],
+    min_symbols: int = 30,
+) -> dict[str, float]:
+    """
+    Causal market breadth: for each session date, % of scanned symbols with
+    Close > EMA50 on that date (EMA50 includes that date's close only).
+    Dates covered by fewer than `min_symbols` symbols are omitted, so a
+    1-2 symbol --symbols run can never produce a meaningless breadth value
+    (callers then fail open, exactly like weekly when its breadth sample is
+    unavailable). Weekly's backtest builds the same map from its full
+    universe pairs; the live scanner builds it from the frames it already
+    fetched for discovery, so it costs no extra API calls.
+    """
+    counts: dict[str, int] = {}
+    above: dict[str, int] = {}
+    for feats in (feats_by_sym or {}).values():
+        dates, c, ema50 = feats.get("dates") or [], feats.get("c"), feats.get("ema50")
+        if c is None or ema50 is None:
+            continue
+        for j, ds in enumerate(dates):
+            e = float(ema50[j])
+            if not math.isfinite(e) or e <= 0:
+                continue
+            counts[ds] = counts.get(ds, 0) + 1
+            if float(c[j]) > e:
+                above[ds] = above.get(ds, 0) + 1
+    return {
+        ds: round(100.0 * above.get(ds, 0) / n, 2)
+        for ds, n in counts.items() if n >= max(1, int(min_symbols))
+    }
+
+
 # --------------------------------------------------------------------------- #
 #  Stage 1: Enumerate 5-phase Phase1+2+3 Breakouts
 # --------------------------------------------------------------------------- #
@@ -391,6 +459,7 @@ def enumerate_5phase_breakouts(
     prep = prepare_df(d)
     n = len(prep)
     close = prep["Close"].to_numpy(dtype=float)
+    highs = prep["High"].to_numpy(dtype=float)
     # Rolling max of Close over prior 90 bars (exact prefilter).
     last90_max = pd.Series(close).rolling(90, min_periods=90).max().shift(1).to_numpy(dtype=float)
     start_ts = pd.Timestamp(start_date) if start_date is not None else None
@@ -404,6 +473,10 @@ def enumerate_5phase_breakouts(
         if bo is None:
             continue
         v20 = feats["vol20"][i]
+        prior_52 = highs[max(0, i - 252):i]
+        level_52w = float(prior_52.max()) if len(prior_52) else float(highs[i])
+        anchor_h = float(bo["anchor_high"])
+        is_52w = bool(float(feats["c"][i]) > level_52w or anchor_h >= level_52w * 0.985)
         events.append(BreakoutEvent(
             symbol=symbol,
             idx=i,
@@ -421,6 +494,8 @@ def enumerate_5phase_breakouts(
             vol_break=float(bo["vol_break"]),
             atr14=float(feats["atr14"][i]),
             vol_sma20=float(v20) if not np.isnan(v20) else float(feats["v"][i]),
+            level_52w=level_52w,
+            is_52w=is_52w,
         ))
     return events
 
@@ -606,8 +681,16 @@ def evaluate_pullback_event(
     params: PullbackParams,
     explain_log: list[str] | None = None,
     capital: float = DEFAULT_CAPITAL,
+    market_breadth_map: dict[str, float] | None = None,
 ) -> PullbackTrade | None:
-    """Evaluate one 5-phase breakout for a +2/+3 turn entry. One trade max."""
+    """Evaluate one 5-phase breakout for a +2/+3 turn entry. One trade max.
+
+    `market_breadth_map` (date -> % of universe Close>EMA50) mirrors weekly's
+    signature: when the gate is on but no map/value is available for the entry
+    session, the check fails open (the breadth is recorded as None). Callers
+    that scan a real universe pass the map built by
+    compute_universe_breadth_from_feats.
+    """
     o, h, l, c, v, atr, dates = (
         feats["o"], feats["h"], feats["l"], feats["c"],
         feats["v"], feats["atr14"], feats["dates"],
@@ -618,6 +701,25 @@ def evaluate_pullback_event(
     def note(msg: str) -> None:
         if explain_log is not None:
             explain_log.append(msg)
+
+    # --- Weekly V2 Pillar: true-52W proximity (anchor-agnostic) ---
+    # Events built by enumerate_5phase_breakouts carry level_52w/is_52w; for
+    # hand-built events fall back to the prior-252-session high from feats.
+    level_52w = float(getattr(ev, "level_52w", 0.0) or 0.0)
+    if level_52w <= 0 and 0 < i0 <= n:
+        prior_52 = h[max(0, i0 - 252):i0]
+        level_52w = float(prior_52.max()) if len(prior_52) else float(h[i0])
+    is_52w = bool(
+        getattr(ev, "is_52w", False)
+        or float(ev.brk_close) > level_52w
+        or (level_52w > 0 and float(ev.anchor_high) >= level_52w * 0.985)
+    )
+    if params.require_52w and not is_52w:
+        note(f"[{ev.session}] REJECT breakout: anchor {ev.anchor_high:.2f} / close "
+             f"{ev.brk_close:.2f} below 52W level {level_52w:.2f} (need close > 52W "
+             f"or anchor >= 0.985 x 52W)")
+        return None
+    mkt_breadth: float | None = None
 
     peak_i = i0
     for step in range(1, params.max_impulse_bars + 1):
@@ -738,6 +840,12 @@ def evaluate_pullback_event(
             note(f"  candle +{candle_num} ({dates[k]}): REJECT — ATR% {atr_pct:.2f}% outside [{params.min_atr_pct:.1f}%, {params.max_atr_pct:.1f}%]")
             continue
 
+        # --- Weekly V2 Pillar: entry-session market breadth ---
+        mkt_breadth = market_breadth_map.get(dates[k]) if market_breadth_map else None
+        if params.min_market_breadth_pct > 0.0 and mkt_breadth is not None and mkt_breadth < params.min_market_breadth_pct:
+            note(f"  candle +{candle_num} ({dates[k]}): REJECT — market breadth {mkt_breadth:.1f}% < {params.min_market_breadth_pct:.1f}% (gate)")
+            continue
+
         swing_high = float(max(h[i0:k + 1]))
         stop_px = compute_stop(params, entry_px, min_pb_low_full, ev.brk_low, atr_ref)
         if stop_px >= entry_px * 0.995:
@@ -794,6 +902,8 @@ def evaluate_pullback_event(
                 mae_r=mae_open / risk_pct if risk_pct > 0 else 0.0,
                 rally_confirmed=("yes" if params.require_rally else "n/a"),
                 rally_high=round(rally_high, 2), fwd=fwd,
+                level_52w=round(level_52w, 2), is_52w=is_52w,
+                market_breadth_pct=mkt_breadth,
             )
 
         gross = float(walk.get("gross_pct", (walk["exit_price"] / entry_px - 1.0) * 100.0))
@@ -828,6 +938,8 @@ def evaluate_pullback_event(
             if walk.get("runner_pct") is not None else None,
             rally_confirmed=("yes" if params.require_rally else "n/a"),
             rally_high=round(rally_high, 2), fwd=fwd,
+            level_52w=round(level_52w, 2), is_52w=is_52w,
+            market_breadth_pct=mkt_breadth,
         )
     return None
 
@@ -838,6 +950,7 @@ def backtest_symbol_pullback(
     params: PullbackParams,
     start_date: date | None = None,
     capital: float = DEFAULT_CAPITAL,
+    market_breadth_map: dict[str, float] | None = None,
 ) -> tuple[list[BreakoutEvent], list[PullbackTrade]]:
     if daily is None or daily.empty:
         return [], []
@@ -850,7 +963,8 @@ def backtest_symbol_pullback(
     # Re-sort identically (Date ascending) so idx matches.
     trades: list[PullbackTrade] = []
     for ev in events:
-        tr = evaluate_pullback_event(ev, feats, params, capital=capital)
+        tr = evaluate_pullback_event(ev, feats, params, capital=capital,
+                                     market_breadth_map=market_breadth_map)
         if tr is not None:
             trades.append(tr)
     return events, trades
@@ -1049,7 +1163,8 @@ def print_report(params: PullbackParams, n_symbols: int, n_events: int,
 
 
 def run_explain_symbol(symbol: str, daily: pd.DataFrame, params: PullbackParams,
-                       start_date: date | None = None) -> None:
+                       start_date: date | None = None,
+                       market_breadth_map: dict[str, float] | None = None) -> None:
     events = enumerate_5phase_breakouts(symbol, daily, start_date, params.dry_thresh, params.vol_break)
     d = _norm_cols(daily).sort_values("Date").reset_index(drop=True)
     feats = causal_daily_features(d)
@@ -1059,7 +1174,8 @@ def run_explain_symbol(symbol: str, daily: pd.DataFrame, params: PullbackParams,
     for ev in events:
         print(f"\n  Cycle {ev.session} | Anchor={ev.anchor_high:.2f} ({ev.anchor_date}, {ev.days_since}d) | "
               f"Dry90={ev.dry90} | Brk OHLC=({ev.brk_open:.1f}, {ev.brk_high:.1f}, {ev.brk_low:.1f}, {ev.brk_close:.1f}) | "
-              f"Vol={ev.vol_break:.2f}x | ATR14={ev.atr14:.2f}")
+              f"Vol={ev.vol_break:.2f}x | ATR14={ev.atr14:.2f} | "
+              f"52W={getattr(ev, 'level_52w', 0.0):.2f} is_52w={getattr(ev, 'is_52w', False)}")
         for step in range(0, min(6, len(d) - ev.idx)):
             j = ev.idx + step
             rng = max(feats["h"][j] - feats["l"][j], 1e-9)
@@ -1069,7 +1185,8 @@ def run_explain_symbol(symbol: str, daily: pd.DataFrame, params: PullbackParams,
             print(f"    T+{step} {feats['dates'][j]} {tag} O={feats['o'][j]:8.2f} H={feats['h'][j]:8.2f} "
                   f"L={feats['l'][j]:8.2f} C={feats['c'][j]:8.2f} CLV={clv:.2f} V/V0={v_rat:.2f}")
         notes: list[str] = []
-        tr = evaluate_pullback_event(ev, feats, params, explain_log=notes)
+        tr = evaluate_pullback_event(ev, feats, params, explain_log=notes,
+                                     market_breadth_map=market_breadth_map)
         for line in notes:
             print(f"    -> {line}")
         if tr is not None:
@@ -1698,6 +1815,12 @@ def main(argv: list[str] | None = None) -> int:
                     help="When holding the breakout low, permit the pullback low this many ATR below it")
     ap.add_argument("--no-hold-breakout-low", dest="hold_breakout_low", action="store_false", default=None,
                     help="Disable the breakout-candle-low structure floor")
+    ap.add_argument("--require-52w", dest="require_52w", action="store_true", default=None,
+                    help="Weekly V2 pillar: require true-52W proximity at the breakout")
+    ap.add_argument("--no-require-52w", dest="require_52w", action="store_false",
+                    help="Disable the true-52W pillar")
+    ap.add_argument("--min-breadth-pct", type=float, default=None,
+                    help="Weekly V2 pillar: min entry-session market breadth %% >EMA50 (0 = off)")
     ap.add_argument("--start", type=str, default="2021-01-01")
     ap.add_argument("--end", type=str, default="")
     ap.add_argument("--capital", type=float, default=DEFAULT_CAPITAL)
@@ -1722,9 +1845,17 @@ def main(argv: list[str] | None = None) -> int:
         params.breakout_low_buffer_atr = float(args.breakout_low_buffer_atr)
     if args.hold_breakout_low is not None:
         params.hold_breakout_low = bool(args.hold_breakout_low)
+    if args.require_52w is not None:
+        params.require_52w = bool(args.require_52w)
+    if args.min_breadth_pct is not None:
+        params.min_market_breadth_pct = float(args.min_breadth_pct)
     start_date = date.fromisoformat(args.start) if args.start else None
 
     loaded: list[tuple[str, pd.DataFrame, list[BreakoutEvent]]] = []
+    # Every scanned frame (with or without breakouts) — the breadth map must
+    # be built over the full scanned universe, not just breakout symbols
+    # (which are selected to be above EMA50 and would inflate breadth).
+    breadth_frames: dict[str, pd.DataFrame] = {}
     all_events: list[BreakoutEvent] = []
     all_trades: list[PullbackTrade] = []
 
@@ -1740,6 +1871,7 @@ def main(argv: list[str] | None = None) -> int:
             df = load_daily_csv(p, since="2019-06-01", until=args.end or None)
             if df is None or len(df) < 200:
                 continue
+            breadth_frames[sym] = df
             evs, trs = backtest_symbol_pullback(sym, df, params, start_date, args.capital)
             if evs:
                 all_events.extend(evs)
@@ -1753,6 +1885,7 @@ def main(argv: list[str] | None = None) -> int:
             if df is None or len(df) < 200:
                 print(f"  {sym}: no data")
                 continue
+            breadth_frames[sym] = df
             evs, trs = backtest_symbol_pullback(sym, df, params, start_date, args.capital)
             if evs:
                 all_events.extend(evs)
@@ -1761,6 +1894,33 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  {sym}: {len(evs)} breakouts, {len(trs)} pullback trades")
     else:
         ap.error("Provide --data-dir or --symbols")
+
+    # Second pass for the breadth pillar: the per-symbol first pass above
+    # cannot know entry-session breadth yet. Re-evaluate every loaded cycle
+    # with the causal universe map (only when the gate is on; presets with
+    # the gate off keep their first-pass trades bit-for-bit).
+    if params.min_market_breadth_pct > 0 and loaded:
+        universe = breadth_frames or {sym: df for sym, df, _evs in loaded}
+        feats_by_sym = {
+            sym: causal_daily_features(
+                _norm_cols(df).sort_values("Date").reset_index(drop=True)
+                if "Date" in _norm_cols(df).columns else df)
+            for sym, df in universe.items()
+        }
+        breadth_map = compute_universe_breadth_from_feats(feats_by_sym)
+        print(f"Market breadth map: {len(breadth_map)} sessions "
+              f"(gate >= {params.min_market_breadth_pct:.1f}% >EMA50)")
+        if breadth_map:
+            all_trades = []
+            for sym, _df, evs in loaded:
+                for ev in evs:
+                    tr = evaluate_pullback_event(ev, feats_by_sym[sym], params,
+                                                 capital=args.capital,
+                                                 market_breadth_map=breadth_map)
+                    if tr is not None:
+                        all_trades.append(tr)
+        else:
+            print("  WARNING: breadth map empty (<30 symbols/session) - gate fails open")
 
     print_report(params, len(loaded), len(all_events), all_trades, show_trades=args.show_trades)
 
