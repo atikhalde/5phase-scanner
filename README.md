@@ -249,6 +249,13 @@ backtests:
 days of warmup so the 180-bar Phase-1 minimum never clips the signal window),
 `--symbols` (Dhan/yfinance dual API), or a full-universe yfinance batch
 (`--years`, `--universe fulleq|nifty500`).
+**Universe (default `fulleq`): the same full NSE EQ universe as the live
+scanner** (`full_scanner.load_full_eq_symbols`) — with `--data-dir` and no
+`--symbols`, only CSVs in that universe are scanned (meta records the
+universe kind/size/matched files); `--symbols` overrides the filter and
+`--universe nifty500` opts back to the Nifty500 list. Note headline results
+therefore differ slightly from the optimization studies run over the full
+eod2 file set.
 
 ```bash
 python backtest_5phase_touch_pdc.py --data-dir /tmp/eod2_data/daily --years 5

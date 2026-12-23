@@ -399,7 +399,10 @@ def test_too_short_history():
 # --------------------------------------------------------------------------- #
 #  End-to-end CLI (data-dir mode, incl. PDF) + workflow wiring
 # --------------------------------------------------------------------------- #
-def test_cli_data_dir_end_to_end(tmp_path):
+def test_cli_data_dir_end_to_end(tmp_path, monkeypatch):
+    # Default --data-dir universe = live scanner's fulleq set (patched offline).
+    monkeypatch.setattr("full_scanner.load_full_eq_symbols",
+                        lambda: ["TESTLTD", "LOSER"])
     data_dir = tmp_path / "daily"
     data_dir.mkdir()
     _make_daily().to_csv(data_dir / "TESTLTD.csv", index=False)
@@ -432,6 +435,7 @@ def test_cli_data_dir_end_to_end(tmp_path):
     assert [r["horizon_d"] for r in meta_d["hold_cap_sweep"]] == [3, 5, 10, 15, 30, 50, 60]
     assert meta_d["params"]["max_wait_days"] == 10
     assert meta_d["params"]["preset_name"] == "default"
+    assert meta_d["universe"] == {"kind": "fulleq", "size": 2, "matched_files": 2}
 
     pdf = tmp_path / "out" / "report.pdf"
     assert pdf.exists() and pdf.stat().st_size > 1000
@@ -454,6 +458,7 @@ def test_workflow_file_wiring():
         "5phase_touch_pdc_trades.csv",
         "5phase_touch_pdc_horizon_report.md",
         "uses: actions/upload-artifact",
+        "--universe",
     ]:
         assert needle in text, needle
     try:
@@ -463,12 +468,14 @@ def test_workflow_file_wiring():
         inputs = wf[True]["workflow_dispatch"]["inputs"] if True in wf else wf["on"]["workflow_dispatch"]["inputs"]
         assert {"years", "symbols", "require_rally_by_entry", "preset"} <= set(inputs)
         assert inputs["preset"]["default"] == "edge"
+        assert inputs["universe"]["default"] == "fulleq"
     except ImportError:
         pass
 
 
-def test_cli_bare_run_defaults_to_edge_preset(tmp_path):
+def test_cli_bare_run_defaults_to_edge_preset(tmp_path, monkeypatch):
     # No --preset flag: the CLI default is the optimization-study winner.
+    monkeypatch.setattr("full_scanner.load_full_eq_symbols", lambda: ["TESTLTD"])
     data_dir = tmp_path / "daily"
     data_dir.mkdir()
     _make_daily().to_csv(data_dir / "TESTLTD.csv", index=False)
@@ -493,6 +500,65 @@ def test_cli_bare_run_defaults_to_edge_preset(tmp_path):
     # Fixture Dry90 (~45) -> rejected by the edge preset's Dry90<=30 cap.
     assert meta_d["funnel"].get("dry90_above_max") == 1
     assert meta_d["summary"]["total_trades"] == 0
+
+
+def test_load_universe_fulleq_uses_live_scanner_loader(monkeypatch):
+    # fulleq must be the live scanners' universe (full_scanner loader), not
+    # a private static list.
+    import full_scanner
+    from backtest_5phase_touch_pdc import load_universe
+
+    monkeypatch.setattr(full_scanner, "load_full_eq_symbols",
+                        lambda: ["aaaone", "BBBTWO.NS"])
+    assert set(load_universe("fulleq")) == {"AAAONE", "BBBTWO"}
+
+
+def _two_symbol_data_dir(tmp_path):
+    data_dir = tmp_path / "daily"
+    data_dir.mkdir()
+    _make_daily().to_csv(data_dir / "TESTLTD.csv", index=False)
+    sl_tail = [(108.0, 109.0, 102.50, 107.0, 50_000.0)]
+    _make_daily(tail=sl_tail).to_csv(data_dir / "LOSER.csv", index=False)
+    return data_dir
+
+
+def test_cli_data_dir_default_filters_to_live_universe(tmp_path, monkeypatch):
+    # No --symbols: only files in the live (fulleq) universe are scanned.
+    monkeypatch.setattr("full_scanner.load_full_eq_symbols", lambda: ["TESTLTD"])
+    data_dir = _two_symbol_data_dir(tmp_path)
+    out_csv = tmp_path / "out" / "trades.csv"
+    rc = main([
+        "--data-dir", str(data_dir), "--preset", "default", "--no-sweep",
+        "--start", "2023-01-01", "--out-csv", str(out_csv),
+        "--out-pdf", str(tmp_path / "out" / "report.pdf"),
+        "--out-md", str(tmp_path / "out" / "horizon.md"),
+    ])
+    assert rc == 0
+    df = pd.read_csv(out_csv)
+    assert set(df["symbol"]) == {"TESTLTD"}
+    import json as _json
+    meta_d = _json.loads(out_csv.with_name("trades.meta.json").read_text())
+    assert meta_d["universe"] == {"kind": "fulleq", "size": 1, "matched_files": 1}
+
+
+def test_cli_data_dir_explicit_symbols_override_universe(tmp_path, monkeypatch):
+    # --symbols wins over the universe filter (research/debug escape hatch).
+    monkeypatch.setattr("full_scanner.load_full_eq_symbols", lambda: ["TESTLTD"])
+    data_dir = _two_symbol_data_dir(tmp_path)
+    out_csv = tmp_path / "out" / "trades.csv"
+    rc = main([
+        "--data-dir", str(data_dir), "--preset", "default", "--no-sweep",
+        "--symbols", "LOSER", "--start", "2023-01-01",
+        "--out-csv", str(out_csv),
+        "--out-pdf", str(tmp_path / "out" / "report.pdf"),
+        "--out-md", str(tmp_path / "out" / "horizon.md"),
+    ])
+    assert rc == 0
+    df = pd.read_csv(out_csv)
+    assert set(df["symbol"]) == {"LOSER"}
+    import json as _json
+    meta_d = _json.loads(out_csv.with_name("trades.meta.json").read_text())
+    assert meta_d["universe"]["kind"] == "explicit"
 
 
 # --------------------------------------------------------------------------- #
