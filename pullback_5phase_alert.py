@@ -13,8 +13,8 @@ strategy change — the Stage-1 anchor:
                      Close>Anchor + VolRatio>1.5 + Close>EMA50),
                      via enumerate_5phase_breakouts()
 
-Every Stage-2 rule is weekly V2 verbatim (default preset `v2_opt` =
-`v2_exact` + the two anchor-agnostic pillars v2_exact had dropped):
+Stage-2 follows weekly V2 (default preset `v2_opt` = the 2026-12-28
+union-anchor optimization: the 52W/breadth pillars + measured rescue exits):
   * Timing      : turn candle strictly on candle +2/+3 after the breakout bar
   * 52W pillar  : breakout close > prior-252-session high, or anchor within
                   1.5% of it (weekly: level_26w >= 0.985*level_52w)
@@ -26,10 +26,11 @@ Every Stage-2 rule is weekly V2 verbatim (default preset `v2_opt` =
                   weekly's undercut vs the 26W level), PB_Vol<=0.85x Brk_Vol
   * Turn        : green Close>Open, CLV>=0.60, Turn_Vol>=0.85x avg PB_Vol,
                   chase <=+3% above peak high, ATR% in [2.3%, 5.5%]
-  * Stop        : TightStruct max(Entry-1.75xATR, PB_Low-0.35xATR), floored
-                  0.90xATR, max risk 6.5% + Close<PB_Low / 12d stall exits
-  * Exit        : 35% @ +1.40R (runner SL -> -0.50R, never breakeven) +
-                  65% uncapped Chandelier High-3.8xATR after +2.0R, 120d cap
+  * Stop        : Entry - 2.5xATR, risk ceiling 15% (v2_opt rescue stop; the
+                  TightStruct stop was the measured OOS leak)
+  * Exit        : single lot (no scale-out), uncapped Chandelier
+                  High-4.2xATR after +2.0R, 120d cap; Close<PB_Low / 12d
+                  stall exits off
 
 Book walking is a causal port of weekly's `step_open_trade`: each postclose
 pass replays an open trade bar-by-bar from entry through the last completed
@@ -57,8 +58,8 @@ Preset: `--preset` / env PULLBACK_PRESET, default `v2_opt` (2026-12-28
 union-anchor optimization). Use
 `--preset v2_exact` for the backtest-measured anchor-only variant (73 trades,
 +2.45%, PF 1.99 on the 2021-26 full-NSE archive — see README) or `v2_edge`
-for the sweep winner on this anchor. `v2_live` itself is NOT yet measured on
-the 5-phase anchor: run the backtest workflow with --preset v2_live first.
+for the sweep winner on this anchor. `v2_live` and the other research presets
+remain selectable for comparison.
 """
 
 from __future__ import annotations

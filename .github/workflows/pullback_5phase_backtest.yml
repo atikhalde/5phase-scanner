@@ -4,15 +4,17 @@ name: Pullback 2-3 Candle Backtest (5-Phase Hybrid, manual research)
 # + 2-3 candle pullback turn rule over NSE equity history and produces a PDF
 # report + full trade register CSV. Does NOT commit anything.
 #
-# Defaults to `--preset v2_exact`: the weekly repo's V2 pullback rules verbatim
-# (no Phase-4a rally rule) with only the breakout condition swapped for this
-# repo's 5-phase anchor. `v2` (hybrid, rally-by-entry) and `v2_edge` (optimized
-# sweep winner) remain selectable.
+# Defaults to `--preset v2_opt` (2026-12-28 union-anchor optimization: measured
+# rescue exits + the 52W/breadth pillars -- see README). The presets remain
+# selectable: `v2_exact` (weekly V2 rules verbatim, research baseline),
+# `v2_live`, `v2`, `v2_edge`, `v2_buffered`, `v2_single`, `v2_norally`, `v1`.
 #   Stage-1: Phase1 anchor = deepest 90d+ high cleared by close & unbroken by
 #            CLOSE 90d (EVERY 90d+ level breakout fires) + Dry90>=8 + Vol>1.5x
-#            + EMA50 (scanner.py parity)
+#            + EMA50 (scanner.py parity) + 52W-proximity & breadth>=42% pillars
 #   Stage-2: +2/+3 turn (CLV>=0.60, PB vol<=0.85x, depth<=1.8 ATR, hold breakout low)
-#   Exits: TightStruct stop + 35% @1.40R + Chandelier 3.8xATR runner
+#   Exits (v2_opt): SL = Entry - 2.5xATR (risk ceiling 15%), single lot
+#            (no scale-out), Chandelier 4.2xATR trail after +2.0R,
+#            Close<PB-Low / stall exits off, 120-session time stop
 
 on:
   workflow_dispatch:

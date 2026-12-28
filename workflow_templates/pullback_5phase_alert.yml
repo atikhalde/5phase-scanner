@@ -1,0 +1,308 @@
+name: Pullback 2-3 Candle Entry (5-Phase Hybrid Alert)
+
+# Live Stage-2 execution alert for the 5-Phase + 2-3 Candle Pullback
+# (pullback_5phase_alert.py) — the weekly repo's V2 pullback_entry_alert
+# with the Stage-1 anchor swapped: 26W weekly breakout -> 5-phase Phase1+2+3.
+#
+#   Anchor   Fresh 5-phase Phase1+2+3 breakouts (scanner.py parity):
+#            anchor = deepest 90d+ high cleared by close & unbroken by CLOSE
+#            90d (EVERY 90d+ level breakout fires: shelf 90-180d + multi-year),
+#            Dry90>=8, Close>Anchor + Vol>1.5x + Close>EMA50
+#   Entry    Green buyer-rejection Turn Candle strictly on Candle +2 or +3
+#            (preset v2_opt: CLV>=0.60,
+#             PB_Vol<=0.85x Brk_Vol, Turn_Vol>=0.85x PB_Vol, depth<=1.8xATR,
+#             hold breakout low, undercut<=-4% vs anchor, ATR% [2.3%,5.5%],
+#             true-52W proximity, entry-session breadth >=42%)
+#   Stop     Entry - 2.5*ATR, risk ceiling 15% (v2_opt rescue stop)
+#   Exit     Single lot: Chandelier (High - 4.2*ATR) trail after +2.0R;
+#            no scale-out, no Close<PB-Low/stall exits, 120-session cap
+#
+# Two scheduled slots (Mon-Fri):
+#   09:46 UTC = 15:16 IST - INTRADAY forming turn (>=14:45 IST window,
+#                           pre-close, still fillable) + open-book TP1/SL touch
+#   10:45 UTC = 16:15 IST - POSTCLOSE confirm + causal book stepping (TP1 /
+#                           Chandelier-lock / exit alerts)
+#
+# Preset defaults to v2_opt (2026-12-28 union-anchor optimization: rescue
+# exits + 52W/breadth pillars -- see README). v2_live / v2_exact / v2_edge
+# remain selectable for comparison.
+#
+# Reads universe + history via Dhan/yfinance; commits ONLY
+# pullback_5phase_state.json. Telegram delivery is serialized through the
+# shared notification group used by the daily/full scanner workflows.
+
+on:
+  schedule:
+    - cron: "46 9 * * 1-5"      # 15:16 IST - intraday forming turn (pre-close)
+    - cron: "45 10 * * 1-5"     # 16:15 IST - postclose confirm + runner tracking
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Which pass to run (blank/auto = by slot or IST market hours)"
+        type: choice
+        options: ["", "auto", "intraday", "postclose", "explain", "digest"]
+        default: ""
+      symbols:
+        description: "Comma-separated symbol subset (blank = Nifty500)"
+        type: string
+        default: ""
+      preset:
+        description: "Pullback preset (blank = v2_opt, the live default)"
+        type: choice
+        options: ["", "v2_opt", "v2_live", "v2_exact", "v2_edge", "v2", "v2_buffered", "v1"]
+        default: ""
+      dry_run:
+        description: "Print alerts instead of sending to Telegram"
+        type: boolean
+        default: false
+      force:
+        description: "Run intraday pass even outside NSE market hours"
+        type: boolean
+        default: false
+  repository_dispatch:
+    types: [pullback_5phase_alert]
+
+concurrency:
+  group: pullback-5phase-alert
+  cancel-in-progress: false
+
+permissions:
+  contents: write                   # to commit pullback_5phase_state.json
+  actions: read
+
+jobs:
+  pullback-alert:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90    # Nifty500 two-pass discovery (breadth needs every frame)
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Verify pullback logic
+        run: |
+          pip install "pytest>=8.0,<10.0"
+          python -m pytest test_pullback_5phase.py test_pullback_live_scanner.py -q
+
+      - name: Compute IST session context
+        id: ctx
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          from datetime import datetime
+          from zoneinfo import ZoneInfo
+          now = datetime.now(ZoneInfo('Asia/Kolkata'))
+          print(f"ist_date={now.date().isoformat()}")
+          print(f"ist_hm={now.hour*100+now.minute}")
+          PY
+
+      - name: Prepare alert outbox directory
+        run: mkdir -p .alert-state
+
+      - name: Run 5-phase pullback alert
+        shell: bash
+        env:
+          DHAN_CLIENT_ID: ${{ secrets.DHAN_CLIENT_ID }}
+          DHAN_ACCESS_TOKEN: ${{ secrets.DHAN_ACCESS_TOKEN }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          STRATEGY_CAPITAL: "100000"
+          # Queue during the scan; the notify job performs the only Telegram
+          # send and owns the shared sent-alert registry.
+          ALERT_OUTBOX: .alert-state/outbox.json
+          ALERT_STATE_FILE: .alert-state/sent_alerts.json
+          ALERT_DEDUP: '1'
+          INPUT_MODE: ${{ inputs.mode || github.event.client_payload.mode }}
+          INPUT_SYMBOLS: ${{ inputs.symbols || github.event.client_payload.symbols }}
+          INPUT_PRESET: ${{ inputs.preset || github.event.client_payload.preset }}
+          # Live preset (weekly V2 verbatim on the 5-phase anchor); the manual
+          # preset input / repository_dispatch payload override it.
+          PULLBACK_PRESET: ${{ inputs.preset || github.event.client_payload.preset || 'v2_opt' }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run || github.event.client_payload.dry_run }}
+          INPUT_FORCE: ${{ inputs.force || github.event.client_payload.force }}
+        run: |
+          set -euo pipefail
+          MODE="${INPUT_MODE}"
+          if [ "$MODE" = "auto" ]; then
+            MODE=""
+          fi
+          EXPLICIT=1
+          [ -n "$MODE" ] || EXPLICIT=0
+
+          if [ "$EXPLICIT" -eq 0 ] && [ "${{ github.event_name }}" = "schedule" ]; then
+            case "${{ github.event.schedule }}" in
+              "46 9 * * 1-5")  MODE=intraday ;;
+              "45 10 * * 1-5") MODE=postclose ;;
+            esac
+          fi
+
+          IST_HM="${{ steps.ctx.outputs.ist_hm }}"
+          in_session() { [ "$IST_HM" -ge 915 ] && [ "$IST_HM" -le 1530 ]; }
+          if [ "$EXPLICIT" -eq 0 ] && [ -z "$MODE" ]; then
+            if in_session; then MODE=intraday; else MODE=postclose; fi
+          fi
+
+          if [ "$EXPLICIT" -eq 0 ] && [ "$MODE" = "intraday" ] && ! in_session; then
+            echo "intraday slot landed outside market hours (${IST_HM} IST) - running postclose instead"
+            MODE=postclose
+          fi
+
+          ARGS=(--mode "$MODE")
+          if [ "${INPUT_DRY_RUN}" = "true" ]; then
+            ARGS+=(--dry-run)
+          fi
+          if [ "${INPUT_FORCE}" = "true" ]; then
+            ARGS+=(--force)
+          fi
+          if [ -n "${INPUT_SYMBOLS}" ]; then
+            ARGS+=(--symbols "${INPUT_SYMBOLS}")
+          fi
+
+          echo "running pullback_5phase_alert.py mode=$MODE (${IST_HM} IST, event=${{ github.event_name }})"
+          python pullback_5phase_alert.py "${ARGS[@]}"
+
+      # Queue operational failure notices too, rather than sending them through
+      # a separate undeduplicated Telegram path.
+      - name: Queue failure notice
+        if: failure()
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          ALERT_OUTBOX: .alert-state/outbox.json
+        run: |
+          if [[ -z "${TELEGRAM_BOT_TOKEN}" || -z "${TELEGRAM_CHAT_ID}" ]]; then
+            echo "Telegram secrets not set - skipping failure notice"
+            exit 0
+          fi
+          python3 - <<'PY'
+          import os
+          from alert_state import enqueue_alert, failure_key
+          msg = ("⚠️ <b>5-Phase Pullback alert failed</b>\n"
+                 f"Check the log: {os.environ['RUN_URL']}")
+          enqueue_alert(failure_key("pullback"), msg, parse_mode="HTML")
+          PY
+
+      - name: Upload alert outbox
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pullback-alert-outbox-${{ github.run_id }}
+          path: .alert-state/outbox.json
+          include-hidden-files: true
+          if-no-files-found: ignore
+
+      - name: Publish Live Book Summary
+        if: always()
+        run: |
+          python - << 'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import json
+          from pathlib import Path
+          st = json.loads(Path("pullback_5phase_state.json").read_text()) if Path("pullback_5phase_state.json").exists() else {}
+          print("## 5-Phase Pullback Turn Entry — Live Book\n")
+          print(f"- **Last Pass:** `{st.get('last_run', '-')}` (`{st.get('last_run_at', '-')}`)\n"
+                f"- **Open Positions:** `{len(st.get('open') or [])}` | **Closed Trades:** `{len(st.get('closed') or [])}`\n")
+          if st.get("open"):
+              print("### Open Positions\n")
+              print("| Symbol | Entry Date | Entry (Rs) | Cur SL (Rs) | TP1 (Rs) | Status | MFE |")
+              print("| :--- | :---: | ---: | ---: | ---: | :--- | ---: |")
+              for r in st["open"]:
+                  lbl = "LOCKED > ENTRY" if r.get("risk_free_notified") else ("TP1 BANKED" if r.get("leg1_hit") else "INITIAL")
+                  print(f"| **{r['symbol']}** | `{r['entry_session']}` | {float(r['entry']):.2f} | {float(r['cur_stop']):.2f} | {float(r['tp1_price']):.2f} | `{lbl}` | {float(r.get('mfe_pct', 0)):+.1f}% |")
+              print("")
+          PY
+
+      - name: Persist pullback book state
+        if: always()
+        run: |
+          if [[ -z "$(git status --porcelain pullback_5phase_state.json)" ]]; then
+            echo "no pullback book state change"
+            exit 0
+          fi
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add pullback_5phase_state.json
+          git commit -m "chore: pullback 5-phase book state $(date -u +%Y-%m-%dT%H:%MZ) [skip ci]"
+          for attempt in 1 2 3 4 5; do
+            if git pull --rebase --autostash origin "${{ github.ref_name }}" && git push; then
+              echo "pullback book state pushed on attempt $attempt"
+              exit 0
+            fi
+            echo "push attempt $attempt failed - retrying"
+            sleep $((attempt * 5))
+          done
+          echo "::warning::could not push pullback book state"
+
+  # A single shared group across all three alert workflows prevents two
+  # notification jobs from restoring the same old registry and sending twice.
+  notify:
+    needs: pullback-alert
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: telegram-alert-delivery
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Telegram sender dependency
+        run: pip install 'requests==2.32.3'
+
+      - name: Compute IST session context
+        id: ctx
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          from datetime import datetime
+          from zoneinfo import ZoneInfo
+          print(f"ist_date={datetime.now(ZoneInfo('Asia/Kolkata')).date().isoformat()}")
+          PY
+
+      - name: Download alert outbox
+        id: inbox
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: pullback-alert-outbox-${{ github.run_id }}
+          path: alert-inbox
+
+      - name: Restore sent-alert registry
+        id: restore
+        if: steps.inbox.outcome == 'success'
+        uses: actions/cache/restore@v4
+        with:
+          path: .alert-state
+          key: alerts-${{ steps.ctx.outputs.ist_date }}-notify-${{ github.run_id }}
+          restore-keys: |
+            alerts-${{ steps.ctx.outputs.ist_date }}-
+
+      - name: Deliver queued alerts
+        id: deliver
+        if: always() && steps.inbox.outcome == 'success' && steps.restore.outcome == 'success'
+        env:
+          ALERT_INBOX: alert-inbox/outbox.json
+          ALERT_STATE_FILE: .alert-state/sent_alerts.json
+          ALERT_DEDUP: '1'
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python alert_sender.py
+
+      - name: Save sent-alert registry
+        if: always() && steps.inbox.outcome == 'success' && steps.restore.outcome == 'success' && steps.deliver.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: .alert-state
+          key: alerts-${{ steps.ctx.outputs.ist_date }}-notify-${{ github.run_id }}
