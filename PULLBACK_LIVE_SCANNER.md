@@ -138,7 +138,7 @@ Stage-1 is the **only** strategy difference. Weekly's Stage-2 concepts map onto 
 
 | Weekly (26W) concept | 5-Phase equivalent |
 |---|---|
-| `level_26w` (prior 26 weekly highs before the breakout Monday) | `anchor_high` = max High 90+ trading days ago (no upper cap), unbroken by close for 90d (Phase 1) |
+| `level_26w` (prior 26 weekly highs before the breakout Monday) | `anchor_high` = deepest high 90+ trading days old that the close clears and that held (no close) for 90d — EVERY 90d+ level breakout fires (Phase 1) |
 | Breakout gate (13-condition weekly momentum) | Phase 3: `Close > anchor + VolRatio > 1.5 + Close > EMA50`, with Dry90 ≥ 8 (Phase 2) — `scanner.py` parity via `enumerate_5phase_breakouts` |
 | `level_52w` (prior 52 weekly highs); `is_52w = brk_close > 52W or 26W ≥ 0.985×52W` | `level_52w` = max High of prior 252 sessions (daily analogue); `is_52w = brk_close > 52W or anchor ≥ 0.985×52W` |
 | Undercut ≤4% vs 26W level | Undercut ≤4% vs `anchor_high` |

@@ -3,8 +3,10 @@
 5-Phase Breakout + 2-3 Candle Pullback Turn Backtest (Hybrid).
 
 Stage-1 anchor is THIS repo's 5-phase breakout (scanner.py), NOT weekly's 26W:
-  Phase1: Anchor = max High 90+ trading days ago (all bars before i-90, no
-          upper age cap), DaysSince >= 90, not broken by CLOSE in last 90 days
+  Phase1: Anchor = deepest high 90+ trading days old that the breakout CLOSE
+          clears and that no CLOSE reached in the last 90 days -- EVERY
+          breakout over a 90d+ level fires (shelf 90-180d AND multi-year
+          highs), anchored at the deepest such level cleared today
   Phase2: Dry90 >= 8 (Dry = VolRatio < 0.5, VolRatio = Volume / VolMA20)
   Phase3: Close > Anchor + VolRatio > 1.5 + Close > EMA50
   Phase4a (rally, hybrid addition): rally_high in [i+1 .. entry_bar] must
@@ -1101,7 +1103,7 @@ def print_report(params: PullbackParams, n_symbols: int, n_events: int,
     print(f"\n{'=' * 92}")
     print(f"  5-PHASE BREAKOUT · 2-3 CANDLE PULLBACK BACKTEST  [Preset: {params.preset_name.upper()}]")
     print(f"{'=' * 92}")
-    print(f"  Breakout: Phase1 anchor 90+d (no upper cap) + Dry90>={params.dry_thresh} + Vol>{params.vol_break}x + EMA50 "
+    print(f"  Breakout: Phase1 every 90d+ level (deepest 90d+ high cleared, 90d-fresh) + Dry90>={params.dry_thresh} + Vol>{params.vol_break}x + EMA50 "
           f"| Rally {('x%.2f %s' % (params.rally_mult, 'by entry' if params.require_rally_by_entry else 'in 7d')) if params.require_rally else 'off (weekly V2 parity)'}")
     print(f"  Pullback: depth<={params.max_pullback_atr}xATR, undercut_anchor>=-{params.max_undercut_anchor_pct}%, "
           f"pb_vol<={params.max_pb_vol_ratio}x, turn_vol>={params.min_turn_vol_ratio:.2f}x")

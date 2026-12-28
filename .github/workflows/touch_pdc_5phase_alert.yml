@@ -5,7 +5,9 @@ name: 5-Phase Touch+PDC Edge Alert
 # from optimize_5phase_touch_pdc.py + optimize_5phase_edge_risk.py:
 #
 #   Signal  Fresh 5-phase Phase1+2+3 breakout (scanner.py parity):
-#           anchor 90+d (no upper cap), Dry90 in [8,30], Close>Anchor + Vol>1.5x + Close>EMA50
+#           anchor = deepest 90d+ high cleared by close & unbroken by CLOSE 90d
+#           (EVERY 90d+ level breakout fires), Dry90 in [8,30], Close>Anchor +
+#           Vol>1.5x + Close>EMA50
 #   Touch   First candle after breakout whose Low pierces EMA9 OR EMA15
 #   Entry   Next candle closes > EMA9 and > prior close (PDC), entry wait
 #           8-10 sessions, causal rally gate ON, entry Rs100-2000,

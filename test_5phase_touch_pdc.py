@@ -128,9 +128,21 @@ def test_index_dated_frame_accepted():
 # --------------------------------------------------------------------------- #
 #  Stage-1 gates (the 5-phase replacement for gap/close-gain/DOW)
 # --------------------------------------------------------------------------- #
-def test_close_not_above_anchor_rejected():
-    trades, funnel = _run(_make_daily(brk_close=129.0))
+def test_close_clearing_no_90d_level_rejected():
+    # close 100.5 is above the last-90 close max (100) but below EVERY 90d+
+    # high (the flat 101 shelf and the 130 anchor) -> no 90d+ level cleared
+    # -> no breakout.
+    trades, funnel = _run(_make_daily(brk_close=100.5))
     assert trades == [] and funnel.get("breakouts", 0) == 0
+
+
+def test_shelf_breakout_below_deep_anchor_fires():
+    # every-90d+-level rule: close 129 does NOT clear the 130 deep anchor but
+    # DOES clear the flat 101 shelf set 101+ bars ago (unbroken by close for
+    # 90d) -> fires, anchored at the shelf (HAL 2026-11-30 class).
+    trades, funnel = _run(_make_daily(brk_close=129.0))
+    assert funnel.get("breakouts", 0) == 1
+    assert all(t.anchor_high == 101.0 for t in trades)
 
 
 def test_breakout_volume_gate():
