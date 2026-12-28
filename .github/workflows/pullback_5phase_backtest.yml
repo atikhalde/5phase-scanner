@@ -89,12 +89,12 @@ jobs:
       - name: Run 5-phase pullback backtest & generate PDF
         shell: bash
         env:
-          PB_PRESET: ${{ inputs.preset || 'v2_exact' }}
-          PB_START: ${{ inputs.start || '2021-01-01' }}
-          PB_END: ${{ inputs.end }}
-          PB_MODE: ${{ inputs.entry_mode }}
-          PB_BARS: ${{ inputs.entry_bars }}
-          PB_STUDY: ${{ inputs.full_study || 'true' }}
+          PB_PRESET: ${{ inputs.preset || github.event.client_payload.preset || 'v2_exact' }}
+          PB_START: ${{ inputs.start || github.event.client_payload.start || '2021-01-01' }}
+          PB_END: ${{ inputs.end || github.event.client_payload.end }}
+          PB_MODE: ${{ inputs.entry_mode || github.event.client_payload.entry_mode }}
+          PB_BARS: ${{ inputs.entry_bars || github.event.client_payload.entry_bars }}
+          PB_STUDY: ${{ inputs.full_study || github.event.client_payload.full_study || 'true' }}
         run: |
           set -euo pipefail
           ARGS=(
