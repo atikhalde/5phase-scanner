@@ -38,8 +38,9 @@ from telegram_helper import format_shakeout_alert
 
 # ---------------------------------------------------------------------------
 # CANONICAL scan_5phase -- inline copy of the scanner.py logic, used ONLY for
-# the equivalence test.  Keep in sync with scanner.py (re-baselined when the
-# Phase-1 anchor age cap was removed: min 90 days, no upper cap).
+# the equivalence test.  Keep in sync with scanner.py (re-baselined to the
+# every-90d+-level rule: anchor = deepest 90d+ high cleared by the breakout
+# close and unbroken by CLOSE for the last 90 days).
 # ---------------------------------------------------------------------------
 def original_scan_5phase(df, dry_thresh=8, vol_break=1.5, vol_shake_max=1.0,
                          vol_rev_min=0.6, drop_min=4, drop_max=25):
@@ -54,22 +55,25 @@ def original_scan_5phase(df, dry_thresh=8, vol_break=1.5, vol_shake_max=1.0,
             i += 1; continue
         if i < 180:
             i += 1; continue
-        anchor_window = df.iloc[0:i-90]   # anchor age: min 90d, no upper cap
-        anchor_high = anchor_window['High'].max()
-        if pd.isna(anchor_high):
-            i += 1; continue
-        anchor_idx = anchor_window[anchor_window['High'] == anchor_high].index[-1]
-        days_since = i - anchor_idx
-        if days_since < 90:
-            i += 1; continue
-        last90 = df.iloc[i-90:i]
-        if last90['Close'].max() >= anchor_high:
-            i += 1; continue
         if df.loc[i-1, 'Dry90'] < dry_thresh:
             i += 1; continue
         close_b = df.loc[i, 'Close']
         vol_b = df.loc[i, 'VolRatio']
         if pd.isna(vol_b):
+            i += 1; continue
+        last90 = df.iloc[i-90:i]
+        last90_max = last90['Close'].max()
+        if pd.isna(last90_max) or close_b <= last90_max:
+            i += 1; continue
+        band = df.iloc[0:i-90]   # every 90d+ level: deepest cleared & 90d-fresh fires
+        bmask = (band['High'] > last90_max) & (band['High'] < close_b)
+        if not bool(bmask.any()):
+            i += 1; continue
+        cand = band[bmask]
+        anchor_high = cand['High'].max()
+        anchor_idx = cand[cand['High'] == anchor_high].index[-1]
+        days_since = i - anchor_idx
+        if days_since < 90:
             i += 1; continue
         if not (close_b > anchor_high and vol_b > vol_break and close_b > df.loc[i, 'EMA50']):
             i += 1; continue
@@ -681,6 +685,64 @@ def test_deep_anchor_breakout_today_fires():
           f"{bo['days_since']} trading days ago, breakout close {bo['breakout_close']}")
 
 
+def test_every_90d_plus_level_breakout_fires():
+    """Union semantic: EVERY breakout over a 90d+-old, 90d-fresh level fires --
+    shelf highs (90-180d) even when a deeper high sits above (the HAL
+    2026-11-30 class), AND deeper multi-year highs. When one bar clears
+    several 90d+ levels it fires ONCE, anchored at the DEEPEST level cleared.
+    A level cleared by a close within the last 90 days can never re-fire."""
+    def chart(n, breakout_idx, deep, deep_age, shelf, shelf_age,
+              recent_close, breakout_close):
+        i = breakout_idx
+        high = np.full(n, 100.0); low = np.full(n, 98.0)
+        close = np.full(n, 100.0); open_ = np.full(n, 100.0)
+        vol = np.full(n, 1_000_000.0)
+        for k in range(i - 95, i):
+            vol[k] = 100_000.0
+        df = pd.DataFrame({'Date': pd.bdate_range('2023-01-02', periods=n),
+                           'Open': open_, 'High': high, 'Low': low,
+                           'Close': close, 'Volume': vol})
+        df.loc[i - deep_age, 'High'] = deep
+        df.loc[i - deep_age, 'Close'] = deep - 1
+        df.loc[i - shelf_age, 'High'] = shelf
+        df.loc[i - shelf_age, 'Close'] = shelf - 1
+        df.loc[i - 30, 'Close'] = recent_close
+        df.loc[i, 'Close'] = breakout_close
+        df.loc[i, 'Open'] = breakout_close - 2
+        df.loc[i, 'High'] = breakout_close + 0.5
+        df.loc[i, 'Low'] = breakout_close - 3
+        df.loc[i, 'Volume'] = 5_000_000.0
+        return df
+
+    # 1) shelf breakout BELOW a deeper high: must fire with the SHELF anchor
+    df = chart(400, 399, 130.0, 300, 110.0, 120, 105.0, 111.0)
+    bo = _is_phase3_breakout_bar(prepare_df(df), 399)
+    assert bo is not None, "shelf (120d) breakout must fire even with a deeper 300d high above"
+    assert bo['anchor_high'] == 110.0 and bo['days_since'] == 120, bo
+
+    # 2) same base, close clears BOTH levels: one alert, anchored DEEPEST
+    df = chart(400, 399, 130.0, 300, 110.0, 120, 105.0, 131.0)
+    bo = _is_phase3_breakout_bar(prepare_df(df), 399)
+    assert bo is not None, "multi-level breakout must fire"
+    assert bo['anchor_high'] == 130.0 and bo['days_since'] == 300, bo
+
+    # 3) no re-fire: next bar drifting just above the cleared shelf --
+    #    yesterday's close already cleared it, so it is not 90d-fresh and
+    #    nothing else qualifies -> silent
+    df = chart(401, 399, 130.0, 300, 110.0, 120, 105.0, 111.0)
+    df.loc[400, 'Close'] = 112.0
+    df.loc[400, 'High'] = 112.5
+    df.loc[400, 'Low'] = 110.5
+    df.loc[400, 'Open'] = 111.5
+    bo = _is_phase3_breakout_bar(prepare_df(df), 400)
+    assert bo is None, f"shelf level must not re-fire the next day: {bo}"
+    # ...and the original breakout bar in that same series still fired:
+    bo0 = _is_phase3_breakout_bar(prepare_df(df), 399)
+    assert bo0 is not None and bo0['anchor_high'] == 110.0
+    print(f"[16] every 90d+ level fires: shelf 120d fired below a deeper 300d high; "
+          f"multi-level bar anchored deepest (300d); next-day drift did not re-fire")
+
+
 if __name__ == "__main__":
     test_scan_5phase_unchanged()
     test_pending_breakout_detected()
@@ -697,4 +759,5 @@ if __name__ == "__main__":
     test_format_shakeout_alert()
     test_anchor_older_than_180_accepted()
     test_deep_anchor_breakout_today_fires()
-    print("\nAll 15 tests passed.")
+    test_every_90d_plus_level_breakout_fires()
+    print("\nAll 16 tests passed.")

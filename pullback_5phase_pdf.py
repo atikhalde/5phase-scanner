@@ -521,7 +521,8 @@ def build_pullback_pdf(df: pd.DataFrame, out_path: str | Path,
     # config box (4 quadrants)
     cfg = [
         ("Stage-1 &amp; Entry Point",
-         f"5-phase Phase1-3 gate (anchor 90+d, no upper cap, Dry90 ≥ {params_meta.get('dry_thresh', 8)}, "
+         f"5-phase Phase1-3 gate (anchor = deepest 90d+ high cleared by close & 90d-fresh, "
+         f"Dry90 ≥ {params_meta.get('dry_thresh', 8)}, "
          f"Vol ≥ {params_meta.get('vol_break', 1.5)}×, Close &gt; EMA50) → mode={params_meta.get('entry_mode', 'turn')} "
          f"strictly on candles ({bars_s}) (green close, CLV ≥ {_f(params_meta.get('min_turn_clv'), 2)}, "
          f"TurnVol ≥ {_f(params_meta.get('min_turn_vol_ratio'), 2)}× PB Vol)"),
@@ -859,8 +860,9 @@ def build_pullback_pdf(df: pd.DataFrame, out_path: str | Path,
                            styles["H1"]))
     method = [
         ("1. Stage-1 anchor reuses the live 5-phase gate.",
-         "Breakout enumeration calls the same Phase1 anchor scan (max High 90+ trading days old, "
-         "no upper age cap, unbroken by CLOSE in the last 90 sessions, Dry90 ≥ threshold) and the "
+         "Breakout enumeration calls the same Phase1 anchor scan (every 90d+ level breakout: the "
+         "deepest high 90+ trading days old that the breakout close clears and that no close "
+         "reached in the last 90 sessions, Dry90 ≥ threshold) and the "
          "Phase-3 trigger "
          "(Close > Anchor, VolRatio > threshold, Close > EMA50) that the live scanner uses. No "
          "re-derivation, so the backtest cannot drift from the alert."),

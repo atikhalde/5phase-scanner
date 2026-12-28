@@ -4,7 +4,7 @@ study (that study ran the OLD 90-180d anchor window; since 2026-12-28 the
 Phase-1 anchor age is 90+ trading days with NO upper cap).
 Final v8 with rally continuation filter (ABDL fix)
 
-Phase1: Anchor = max High 90+ trading days ago (max High of ALL bars before i-90, no upper age cap), DaysSince >= 90, not broken by CLOSE last 90 days
+Phase1: Anchor = deepest high 90+ trading days old that the breakout CLOSE clears and that no CLOSE reached in the last 90 days -- EVERY breakout over a 90d+ level fires (90-180d shelf highs AND deeper multi-year highs); anchored at the deepest such level cleared today
 Phase2: Dry90 >=8 (dry = VolRatio<0.5)
 Phase3: Breakout Close > Anchor + VolRatio>1.5 + Close>EMA50
 Phase4a: Rally continuation 1-7 days after breakout, rally_high > breakout_high*1.01 (proves breakout survived, filters failed breakouts like ABDL)
@@ -80,24 +80,30 @@ def _check_breakout_confirmed(df, i, n, dry_thresh=8, vol_break=1.5):
         return None
     if i < 180:
         return None
-    # Phase 1 anchor: highest High of ALL bars at least ~90 days old. The
-    # anchor age has a 90-day minimum but NO upper cap (180d cap removed).
-    anchor_window = df.iloc[0:i-90]
-    anchor_high = anchor_window['High'].max()
-    if pd.isna(anchor_high):
-        return None
-    anchor_idx = anchor_window[anchor_window['High'] == anchor_high].index[-1]
-    days_since = i - anchor_idx
-    if days_since < 90:
-        return None
-    last90 = df.iloc[i-90:i]
-    if last90['Close'].max() >= anchor_high:
-        return None
     if df.loc[i-1, 'Dry90'] < dry_thresh:
         return None
     close_b = df.loc[i, 'Close']
     vol_b = df.loc[i, 'VolRatio']
     if pd.isna(vol_b):
+        return None
+    # Phase 1 anchor: the DEEPEST high set >= 90 trading days ago that
+    # today's close clears and that no close in the last 90 days reached
+    # (the level held for 90 days). EVERY breakout over a 90d+ level fires
+    # -- 90-180d shelf highs AND deeper multi-year highs -- anchored at the
+    # deepest such level cleared today (180d cap removed 2026-12-28).
+    last90 = df.iloc[i-90:i]
+    last90_max = last90['Close'].max()
+    if pd.isna(last90_max) or close_b <= last90_max:
+        return None
+    band = df.iloc[0:i-90]
+    bmask = (band['High'] > last90_max) & (band['High'] < close_b)
+    if not bool(bmask.any()):
+        return None
+    cand = band[bmask]
+    anchor_high = cand['High'].max()
+    anchor_idx = cand[cand['High'] == anchor_high].index[-1]
+    days_since = i - anchor_idx
+    if days_since < 90:
         return None
     # Phase 3: breakout bar
     if not (close_b > anchor_high and vol_b > vol_break and close_b > df.loc[i, 'EMA50']):
@@ -589,24 +595,30 @@ def _is_phase3_breakout_bar(df, i, dry_thresh=8, vol_break=1.5):
         return None
     if pd.isna(df.loc[i, 'VolMA20']) or pd.isna(df.loc[i, 'EMA50']) or pd.isna(df.loc[i, 'Dry90']):
         return None
-    # Phase 1 anchor: highest High of ALL bars at least ~90 days old. The
-    # anchor age has a 90-day minimum but NO upper cap (180d cap removed).
-    anchor_window = df.iloc[0:i-90]
-    anchor_high = anchor_window['High'].max()
-    if pd.isna(anchor_high):
-        return None
-    anchor_idx = anchor_window[anchor_window['High'] == anchor_high].index[-1]
-    days_since = i - anchor_idx
-    if days_since < 90:
-        return None
-    last90 = df.iloc[i-90:i]
-    if last90['Close'].max() >= anchor_high:
-        return None
     if df.loc[i-1, 'Dry90'] < dry_thresh:
         return None
     close_b = df.loc[i, 'Close']
     vol_b = df.loc[i, 'VolRatio']
     if pd.isna(vol_b):
+        return None
+    # Phase 1 anchor: the DEEPEST high set >= 90 trading days ago that
+    # today's close clears and that no close in the last 90 days reached
+    # (the level held for 90 days). EVERY breakout over a 90d+ level fires
+    # -- 90-180d shelf highs AND deeper multi-year highs -- anchored at the
+    # deepest such level cleared today (180d cap removed 2026-12-28).
+    last90 = df.iloc[i-90:i]
+    last90_max = last90['Close'].max()
+    if pd.isna(last90_max) or close_b <= last90_max:
+        return None
+    band = df.iloc[0:i-90]
+    bmask = (band['High'] > last90_max) & (band['High'] < close_b)
+    if not bool(bmask.any()):
+        return None
+    cand = band[bmask]
+    anchor_high = cand['High'].max()
+    anchor_idx = cand[cand['High'] == anchor_high].index[-1]
+    days_since = i - anchor_idx
+    if days_since < 90:
         return None
     if not (close_b > anchor_high and vol_b > vol_break and close_b > df.loc[i, 'EMA50']):
         return None

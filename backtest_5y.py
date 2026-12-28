@@ -248,7 +248,7 @@ def run_backtest():
     story.append(Paragraph(f"Trades per Month: {len(df_trades)/60:.2f} | Avg Max Gain 130d (sample {len(perf_df)}): {avg_max_gain:.1f}% | TP1 Hit: {tp1_rate*100:.1f}% | TP2 Hit: {tp2_rate*100:.1f}%", styles['Normal']))
     story.append(Spacer(1,12))
     story.append(Paragraph("Logic: 5-phase Phase1 anchor = max High 90+ trading days old (no upper cap), not broken by CLOSE 90d + Dry90>=8 + Breakout Vol>1.5 Close>Anchor+EMA50, Rally>Breakout*1.01 (ABDL fix), Shake Vol<1.0 Drop 4-25%, Reversal close>prev high Vol>0.6 (scanner.py). The historical 1291-trade study ran the OLD 90-180d anchor window.", styles['Normal']))
-    story.append(Paragraph("Anchor 90+d (no upper cap) close not broken, Dry90>=8, Breakout Vol>1.5 Close>Anchor+EMA50, Rally>Breakout*1.01 (ABDL fix), Shake Vol<1.0 Drop 4-25%, Reversal close>prev high Vol>0.6", styles['Normal']))
+    story.append(Paragraph("Every 90d+ level breakout fires: anchor = deepest 90d+ high cleared by close & unbroken by CLOSE 90d, Dry90>=8, Breakout Vol>1.5 Close>Anchor+EMA50, Rally>Breakout*1.01 (ABDL fix), Shake Vol<1.0 Drop 4-25%, Reversal close>prev high Vol>0.6", styles['Normal']))
     story.append(Spacer(1,12))
 
     if not df_trades.empty:

@@ -92,15 +92,20 @@ def _make_old_anchor_df(n=400):
 # ---------------------------------------------------------------- 1. source --
 def test_scanner_is_the_only_anchor_implementation():
     src = (REPO / "scanner.py").read_text()
-    # the uncapped anchor window must exist in BOTH helpers (confirmed + today)
-    assert src.count("anchor_window = df.iloc[0:i-90]") == 2, (
-        "scanner.py must implement the anchor window exactly twice "
+    # the every-90d+-level anchor must exist in BOTH helpers (confirmed + today)
+    assert src.count("band = df.iloc[0:i-90]") == 2, (
+        "scanner.py must implement the 90d+ level band exactly twice "
         "(_check_breakout_confirmed + _is_phase3_breakout_bar)")
+    assert src.count("bmask = (band['High'] > last90_max) & (band['High'] < close_b)") == 2, (
+        "the freshness-band anchor rule (deepest 90d+ high cleared by the close, "
+        "unbroken by CLOSE for 90d) must appear in both helpers")
     assert src.count("if days_since < 90:") == 2, (
-        "anchor-age gate (min 90d, no upper cap) must appear in both helpers")
+        "anchor-age gate (min 90d) must appear in both helpers")
     # the 180d cap must be gone from the engine entirely
     assert not re.search(r"days_since\s*>\s*180", src), "180d age cap still present"
     assert not re.search(r"i\s*-\s*180", src), "old [i-180:i-90] window still present"
+    assert "anchor_window = df.iloc[0:i-90]" not in src, (
+        "stale plain-max anchor form still present (must be the freshness-band rule)")
 
 
 def test_no_module_reimplements_the_anchor_window():

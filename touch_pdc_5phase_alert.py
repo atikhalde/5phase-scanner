@@ -7,8 +7,9 @@ engine itself (params_from_preset), so live signals are exactly the trades
 the backtest would take — no re-implemented signal logic:
 
     Stage-1 : fresh 5-phase Phase1+2+3 breakout (scanner.py parity:
-              anchor 90+d (no upper cap), Dry90>=8 (and <=max_dry90),
-              Close>Anchor + VolRatio>1.5 + Close>EMA50)
+              anchor = deepest 90d+ high cleared by close & unbroken by CLOSE
+              90d -- EVERY 90d+ level breakout fires, Dry90>=8 (and
+              <=max_dry90), Close>Anchor + VolRatio>1.5 + Close>EMA50)
     Touch   : first candle after the breakout whose Low pierces the EMA(s)
               (edge preset: EMA9 OR EMA15) inside the wait window
     Entry   : NEXT candle closes > EMA9 and > prior close (PDC), filled at

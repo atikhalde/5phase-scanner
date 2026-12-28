@@ -8,9 +8,10 @@ A faithful port of atikhalde/flag-and-pole's
 
     flag-and-pole (gap_touch_pdc)          this engine (5phase_touch_pdc)
     ------------------------------------   ----------------------------------
-    Rule 2  Gap-up open in [5%, 7%]        Phase1 Anchor: max High 90+d ago
-            Mon/Wed only                          (no upper cap), not broken by
-                                                  CLOSE in last 90d
+    Rule 2  Gap-up open in [5%, 7%]        Phase1 Anchor: every 90d+ level
+            Mon/Wed only                          breakout -- close clears the
+                                                  deepest 90d+ high that held
+                                                  (no CLOSE) for 90d
     Rule 3  Close gain >= +5%              Phase2 Dry90(prev bar) >= 8
                                            Phase3 Close > Anchor + VolRatio > 1.5
                                                   + Close > EMA50
@@ -227,7 +228,7 @@ class FivePhaseTouchPdcTrade:
     breakout_date: str
     anchor_date: str
     anchor_high: float
-    days_since: int                  # breakout bar - anchor bar (>= 90, no cap)
+    days_since: int                  # breakout bar - anchor bar (deepest 90d+ level cleared; >= 90)
     dry90: int                       # Dry90 on the bar BEFORE the breakout
     dry30: int
     vol_break: float                 # VolRatio on the breakout bar (> 1.5)
