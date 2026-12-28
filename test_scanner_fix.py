@@ -642,6 +642,45 @@ def test_anchor_older_than_180_accepted():
           f"(days_since={bo['days_since']}, was capped at 180 before)")
 
 
+def test_deep_anchor_breakout_today_fires():
+    """"Long-time breakout" proof: a breakout bar TODAY closing above the
+    highest high set 400 trading days ago must fire the live breakout_today
+    event with days_since=400. Impossible under the old 90-180d cap and
+    invisible live before the 5-year LOOKBACK_YEARS window."""
+    n = 600
+    i = n - 1                     # breakout bar = TODAY (last bar)
+    anchor_idx = i - 400          # pivot high 400 trading days ago
+    dates = pd.bdate_range('2023-01-02', periods=n)
+    high = np.full(n, 101.0)
+    low = np.full(n, 99.0)
+    close = np.full(n, 100.0)
+    open_ = np.full(n, 100.0)
+    vol = np.full(n, 1_000_000.0)
+    # 10 isolated dry days inside the last-90 window -> Dry90 >= 8 at i-1
+    for k in range(i - 90, i - 60, 3):
+        vol[k] = 100_000.0
+    df = pd.DataFrame({'Date': dates, 'Open': open_, 'High': high,
+                       'Low': low, 'Close': close, 'Volume': vol})
+    df.loc[anchor_idx, 'High'] = 130.0     # the deep pivot: highest high 400d old
+    df.loc[anchor_idx, 'Close'] = 129.0
+    df.loc[i, 'Open'] = 128.0
+    df.loc[i, 'High'] = 132.5
+    df.loc[i, 'Low'] = 127.5
+    df.loc[i, 'Close'] = 132.0             # close > deep 400d-old high
+    df.loc[i, 'Volume'] = 5_000_000.0      # VolRatio > 1.5
+
+    res = check_today_events(df)
+    bo = res['breakout_today']
+    assert bo is not None, "breakout over a 400d-old high must fire TODAY"
+    assert bo['days_since'] == 400, bo['days_since']
+    assert float(bo['anchor_high']) == 130.0
+    # NOTE: the pending list cannot contain it yet -- Phase-4a rally
+    # confirmation needs future bars. breakout_today IS the live same-day
+    # alert path; once the rally confirms, detect_pending_breakouts sees it.
+    print(f"[15] long-time breakout fires TODAY: anchor 130.0 set "
+          f"{bo['days_since']} trading days ago, breakout close {bo['breakout_close']}")
+
+
 if __name__ == "__main__":
     test_scan_5phase_unchanged()
     test_pending_breakout_detected()
@@ -657,4 +696,5 @@ if __name__ == "__main__":
     test_shakeout_not_fired_when_level_broken()
     test_format_shakeout_alert()
     test_anchor_older_than_180_accepted()
-    print("\nAll 14 tests passed.")
+    test_deep_anchor_breakout_today_fires()
+    print("\nAll 15 tests passed.")
