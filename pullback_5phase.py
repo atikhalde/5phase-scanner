@@ -33,6 +33,12 @@ Stage-2 pullback is ported from atikhalde/weekly pullback_backtest.py (V2):
     - 65% runner: uncapped Chandelier (Highest_High - 3.8*ATR) after +2.0R,
       120-session cap, plus Close < PB_Low (pre +1.25R) and 12d stall exits
 
+  The live/backtest default preset `v2_opt` (2026-12-28 optimization) swaps
+  this stack for the measured rescue exits: SL = Entry - 2.5*ATR (risk
+  ceiling 15%), single lot (no scale-out), Chandelier 4.2*ATR, Close<PB_Low
+  and stall exits off -- see PullbackParams.from_preset. (The CLI research
+  baseline stays `--preset v2_exact`.)
+
 Point-in-time discipline: ATR/EMA/VolMA are causal; exits walk bars strictly
 after entry; gaps fill at open; same-bar stop+target resolves as stop.
 

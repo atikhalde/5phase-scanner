@@ -13,8 +13,9 @@ name: Pullback 2-3 Candle Entry (5-Phase Hybrid Alert)
 #             PB_Vol<=0.85x Brk_Vol, Turn_Vol>=0.85x PB_Vol, depth<=1.8xATR,
 #             hold breakout low, undercut<=-4% vs anchor, ATR% [2.3%,5.5%],
 #             true-52W proximity, entry-session breadth >=42%)
-#   Stop     TightStruct = max(Entry - 1.75*ATR, PB_Low - 0.35*ATR) <= 6.5% risk
-#   Exit     35% @ +1.40R (runner SL -> -0.50R) + 65% Chandelier (High - 3.8*ATR)
+#   Stop     Entry - 2.5*ATR, risk ceiling 15% (v2_opt rescue stop)
+#   Exit     Single lot: Chandelier (High - 4.2*ATR) trail after +2.0R;
+#            no scale-out, no Close<PB-Low/stall exits, 120-session cap
 #
 # Two scheduled slots (Mon-Fri):
 #   09:46 UTC = 15:16 IST - INTRADAY forming turn (>=14:45 IST window,
