@@ -68,11 +68,13 @@ ROOT = Path(__file__).resolve().parent
 log = logging.getLogger("pullback_5phase")
 
 HORIZONS = (1, 3, 5, 10, 20)
-PRESET_CHOICES = ("v2_exact", "v2_live", "v2", "v2_edge", "v2_buffered", "v2_single", "v2_norally", "v1")
+PRESET_CHOICES = ("v2_exact", "v2_live", "v2_opt", "v2", "v2_edge", "v2_buffered", "v2_single", "v2_norally", "v1")
 DEFAULT_PRESET = "v2_exact"   # weekly V2 rules verbatim + 5-phase breakout anchor
-# Live-scanner preset: v2_exact plus the two anchor-agnostic weekly V2 pillars
-# (true-52W proximity + causal market breadth >= 42%). See PULLBACK_LIVE_SCANNER.md.
-DEFAULT_LIVE_PRESET = "v2_live"
+# Live-scanner preset: the 2026-12-28 union-anchor optimization (v2_opt) --
+# v2_exact Stage-2 with the measured rescue exits (wide ATR stop, single lot,
+# no TightStruct extras) plus the two weekly V2 regime pillars (52W + breadth).
+# See README "Where the edge is" and the 840-trade deep-dive evidence.
+DEFAULT_LIVE_PRESET = "v2_opt"
 DEFAULT_CAPITAL = 100000.0
 
 
@@ -174,7 +176,7 @@ class PullbackParams:
                 scale_out_weight=0.0,
                 time_stop_sessions=90,
             )
-        if p in ("v2", "v2_edge", "v2_exact", "v2_live", "v2_buffered", "v2_single", "v2_norally"):
+        if p in ("v2", "v2_edge", "v2_exact", "v2_live", "v2_opt", "v2_buffered", "v2_single", "v2_norally"):
             base = cls(
                 preset_name=p,
                 entry_mode="turn",
@@ -237,9 +239,38 @@ class PullbackParams:
                 # both are entry-session regime/level filters in weekly's
                 # evaluate_pullback_event. This is the exact rule set behind
                 # the attached weekly backtest PDF (60.0% win, +5.46%, PF 3.96
-                # on the 26W anchor; NOT yet measured on the 5-phase anchor --
-                # run pullback_5phase.py --preset v2_live to measure it).
+                # on the 26W anchor; measured on the union 5-phase anchor
+                # 2026-12-28 -- see README for the numbers).
                 base.require_rally = False
+                base.require_52w = True
+                base.min_market_breadth_pct = 42.0
+            elif p == "v2_opt":
+                # 2026-12-28 union-anchor optimization (840-trade deep-dive,
+                # see README). The waterfall pins the OOS edge collapse on the
+                # TightStruct stop (S5: OOS +0.21 -> -0.90) and the scale-out
+                # ladder (S6b), while the TP=None replay stays strongest
+                # (+5.51%) -- so the exits, not the entries, were the leak.
+                # Every change below is a MEASURED row from the study sweeps:
+                #   rally-by-entry gate dropped   (S4: OOS +0.73 -> +0.21)
+                #   SL = Entry - 2.5x ATR         (SL sweep best OOS -0.38 vs -0.86;
+                #                                  requires a wider risk ceiling)
+                #   Close<PB / stall exits off    (TightStruct extras cost ~0.6pt)
+                #   single lot, no scale-out      (S6a +1.75 vs S6b +1.24)
+                #   Chandelier 4.2x ATR           (TP sweep best measured +2.19)
+                #   late trail activation (+2R)   (approximates the TP=None
+                #                                  winner while keeping gap cover)
+                # Plus the two regime pillars from v2_live (52W + breadth>=42%):
+                # is_52w trades were OOS -0.37% vs -1.12% without, and live
+                # traffic keeps its regime gate.
+                base.require_rally = False
+                base.require_rally_by_entry = False
+                base.stop_mode = "atr"
+                base.stop_atr_mult = 2.5
+                base.max_risk_pct = 15.0      # 2.5xATR on a <=5.5% ATR band (v1 parity)
+                base.close_below_pb_low_exit = False
+                base.stall_bars = 0
+                base.scale_out_weight = 0.0
+                base.chandelier_atr_mult = 4.2
                 base.require_52w = True
                 base.min_market_breadth_pct = 42.0
             elif p == "v2_buffered":

@@ -13,7 +13,7 @@ strategy change — the Stage-1 anchor:
                      Close>Anchor + VolRatio>1.5 + Close>EMA50),
                      via enumerate_5phase_breakouts()
 
-Every Stage-2 rule is weekly V2 verbatim (default preset `v2_live` =
+Every Stage-2 rule is weekly V2 verbatim (default preset `v2_opt` =
 `v2_exact` + the two anchor-agnostic pillars v2_exact had dropped):
   * Timing      : turn candle strictly on candle +2/+3 after the breakout bar
   * 52W pillar  : breakout close > prior-252-session high, or anchor within
@@ -53,7 +53,8 @@ yfinance fallback). Writes ONLY pullback_5phase_state.json plus an optional
 .alert-state alert outbox; the shared dedup registry is owned by the
 notification job (or the local direct-send registry).
 
-Preset: `--preset` / env PULLBACK_PRESET, default `v2_live`. Use
+Preset: `--preset` / env PULLBACK_PRESET, default `v2_opt` (2026-12-28
+union-anchor optimization). Use
 `--preset v2_exact` for the backtest-measured anchor-only variant (73 trades,
 +2.45%, PF 1.99 on the 2021-26 full-NSE archive — see README) or `v2_edge`
 for the sweep winner on this anchor. `v2_live` itself is NOT yet measured on
@@ -791,7 +792,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--symbols", type=str, default="", help="Comma-separated subset (default: Nifty500)")
     ap.add_argument("--preset", type=str,
                     default=os.getenv("PULLBACK_PRESET") or DEFAULT_LIVE_PRESET,
-                    help="Pullback preset (default: $PULLBACK_PRESET or v2_live)")
+                    help="Pullback preset (default: $PULLBACK_PRESET or v2_opt)")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--force", action="store_true", help="Run intraday forming scan even before 14:45 IST / outside market hours")
     args = ap.parse_args(argv)

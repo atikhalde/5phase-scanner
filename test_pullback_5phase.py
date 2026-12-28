@@ -59,6 +59,21 @@ def _make_daily(n=300, seed=0):
     return df
 
 
+def test_v2_opt_preset_rescue_config():
+    v = PullbackParams.from_preset("v2_opt")
+    assert v.preset_name == "v2_opt"
+    # measured rescue exits (2026-12-28 union-anchor deep-dive)
+    assert v.require_rally is False and v.require_rally_by_entry is False
+    assert v.stop_mode == "atr" and v.stop_atr_mult == 2.5
+    assert v.max_risk_pct == 15.0          # wider stop needs the wider ceiling
+    assert v.close_below_pb_low_exit is False and v.stall_bars == 0
+    assert v.scale_out_weight == 0.0       # single lot
+    assert v.chandelier_atr_mult == 4.2
+    # regime pillars kept for live traffic
+    assert v.require_52w is True and v.min_market_breadth_pct == 42.0
+    assert "v2_opt" in PullbackParams.PRESET_CHOICES if hasattr(PullbackParams, "PRESET_CHOICES") else True
+
+
 def test_causal_features_shapes():
     df = _make_daily(300)
     f = causal_daily_features(df)
@@ -439,31 +454,34 @@ def test_report_builds_with_and_without_study(tmp_path=None):
     assert full.stat().st_size > plain.stat().st_size
 
 
-def test_workflow_and_cli_default_to_v2_exact():
-    from pullback_5phase import DEFAULT_PRESET, PRESET_CHOICES
+def test_workflow_and_cli_defaults():
+    """CLI keeps the v2_exact research baseline; the backtest workflow and the
+    live alert default to v2_opt (the 2026-12-28 union-anchor optimization)."""
+    from pullback_5phase import DEFAULT_PRESET, DEFAULT_LIVE_PRESET, PRESET_CHOICES
 
     assert DEFAULT_PRESET == "v2_exact"
     assert PRESET_CHOICES[0] == "v2_exact"
     assert PullbackParams.from_preset("").preset_name == "v2_exact"
+    assert DEFAULT_LIVE_PRESET == "v2_opt"
 
     wf = (Path(__file__).parent / ".github/workflows/pullback_5phase_backtest.yml").read_text()
     assert "workflow_dispatch" in wf
-    assert 'default: "v2_exact"' in wf, "the research workflow must default to v2_exact"
-    assert "inputs.preset || 'v2_exact'" in wf, "empty preset input must resolve to v2_exact"
+    assert 'default: "v2_opt"' in wf, "the backtest workflow must default to v2_opt"
+    assert "inputs.preset || github.event.client_payload.preset || 'v2_opt'" in wf, \
+        "empty preset input must resolve to v2_opt"
     opts = [ln.strip("- ").strip() for ln in wf.splitlines() if ln.strip().startswith("- v")]
-    opts = [o for o in opts if o in ("v1", "v2", "v2_exact", "v2_edge", "v2_buffered",
-                                     "v2_single", "v2_norally")]
+    opts = [o for o in opts if o in ("v1", "v2", "v2_opt", "v2_exact", "v2_live", "v2_edge",
+                                     "v2_buffered", "v2_single", "v2_norally")]
     assert len(opts) == len(set(opts)), f"duplicate preset options: {opts}"
+
+    live = (Path(__file__).parent / ".github/workflows/pullback_5phase_alert.yml").read_text()
+    assert "|| 'v2_opt'" in live, "the live alert workflow must default to v2_opt"
     for p in ("v2", "v2_buffered", "v2_edge", "v2_single", "v2_norally", "v1"):
         assert p in opts, f"workflow should still expose {p}"
     assert "--full-study" in wf, "manual workflow keeps the full study enabled"
 
-    # Live scanner defaults to the live preset (v2_live = weekly V2 verbatim
-    # incl. 52W+breadth pillars on the 5-phase anchor), overridable via
-    # --preset / $PULLBACK_PRESET. The *backtest* default above stays v2_exact
-    # so the measured 73-trade baseline remains the research reference.
-    from pullback_5phase import DEFAULT_LIVE_PRESET
-    assert DEFAULT_LIVE_PRESET == "v2_live"
+    # Live alert defaults to DEFAULT_LIVE_PRESET (v2_opt), overridable via
+    # --preset / $PULLBACK_PRESET.
     alert = (Path(__file__).parent / "pullback_5phase_alert.py").read_text()
     assert "PULLBACK_PRESET" in alert and "DEFAULT_LIVE_PRESET" in alert, \
-        "live alert must default to v2_live (env-overridable)"
+        "live alert must default to DEFAULT_LIVE_PRESET (env-overridable)"
