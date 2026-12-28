@@ -504,7 +504,7 @@ def test_cli_bare_run_defaults_to_edge_preset(tmp_path, monkeypatch):
     import json as _json
     meta_d = _json.loads(out_csv.with_name("trades.meta.json").read_text())
     assert meta_d["params"]["preset_name"] == "edge"
-    assert meta_d["params"]["min_wait_days"] == 8
+    assert meta_d["params"]["min_wait_days"] == 9
     assert meta_d["params"]["trail_mode"] == "none"
     assert meta_d["params"]["max_hold_days"] == 10
     assert meta_d["params"]["max_risk_pct"] == 11.0
@@ -586,15 +586,27 @@ def test_preset_values():
     e = params_from_preset("edge")
     assert e.preset_name == "edge"
     assert e.require_both_ema_touch is False and e.require_rally_by_entry is True
-    assert e.min_wait_days == 8 and e.max_wait_days == 10
+    assert e.min_wait_days == 9 and e.max_wait_days == 10
     assert e.sl_buffer_pct == 0.5 and e.trail_mode == "none" and e.max_hold_days == 10
     assert e.min_risk_pct == 5.0 and e.max_risk_pct == 11.0  # reduced-risk band
     assert e.max_dry90 == 30 and d.max_dry90 is None
+    assert e.min_dry90 == 10  # live-data refinement: dry90 8-9 bucket was PF 0.80
 
     assert params_from_preset().preset_name == "edge"  # bare CLI/workflow default
 
     with pytest.raises(ValueError):
         params_from_preset("bogus")
+
+
+def test_min_dry90_rejects_thin_dry_up():
+    # Fixture Dry90 ~45 passes the max cap only if it is disabled; with
+    # min_dry90=60 the same fixture must be rejected at Stage-1.
+    trades, funnel = _run(_make_daily(), TouchPdcParams(max_dry90=None, min_dry90=60))
+    assert trades == []
+    assert funnel.get("breakouts") == 1 and funnel.get("dry90_below_min") == 1
+    # and the min gate never fires when the fixture's Dry90 is above it
+    trades, funnel = _run(_make_daily(), TouchPdcParams(max_dry90=None, min_dry90=10))
+    assert len(trades) == 1 and "dry90_below_min" not in funnel
 
 
 def test_min_wait_rejects_early_entry():

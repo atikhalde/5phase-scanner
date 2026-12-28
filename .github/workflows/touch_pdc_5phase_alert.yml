@@ -10,7 +10,7 @@ name: 5-Phase Touch+PDC Edge Alert
 #           Vol>1.5x + Close>EMA50
 #   Touch   First candle after breakout whose Low pierces EMA9 OR EMA15
 #   Entry   Next candle closes > EMA9 and > prior close (PDC), entry wait
-#           8-10 sessions, causal rally gate ON, entry Rs100-2000,
+#           9-10 sessions, causal rally gate ON, entry Rs100-2000,
 #           stop-distance (risk) 5-11%
 #   Stop    Swing low (breakout+1..entry) -0.5%, static (no trail)
 #   Hold    10 sessions, time exit at that close
