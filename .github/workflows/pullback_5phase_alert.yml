@@ -9,7 +9,7 @@ name: Pullback 2-3 Candle Entry (5-Phase Hybrid Alert)
 #            90d (EVERY 90d+ level breakout fires: shelf 90-180d + multi-year),
 #            Dry90>=8, Close>Anchor + Vol>1.5x + Close>EMA50
 #   Entry    Green buyer-rejection Turn Candle strictly on Candle +2 or +3
-#            (weekly V2 verbatim, preset v2_live: CLV>=0.60,
+#            (preset v2_opt: CLV>=0.60,
 #             PB_Vol<=0.85x Brk_Vol, Turn_Vol>=0.85x PB_Vol, depth<=1.8xATR,
 #             hold breakout low, undercut<=-4% vs anchor, ATR% [2.3%,5.5%],
 #             true-52W proximity, entry-session breadth >=42%)
@@ -22,10 +22,9 @@ name: Pullback 2-3 Candle Entry (5-Phase Hybrid Alert)
 #   10:45 UTC = 16:15 IST - POSTCLOSE confirm + causal book stepping (TP1 /
 #                           Chandelier-lock / exit alerts)
 #
-# Preset defaults to v2_live (weekly V2 verbatim on the 5-phase anchor).
-# NOTE: v2_live is not yet backtest-measured on this anchor — run
-# pullback_5phase_backtest.yml with preset v2_live to measure it; use
-# v2_exact / v2_edge here for the measured variants.
+# Preset defaults to v2_opt (2026-12-28 union-anchor optimization: rescue
+# exits + 52W/breadth pillars -- see README). v2_live / v2_exact / v2_edge
+# remain selectable for comparison.
 #
 # Reads universe + history via Dhan/yfinance; commits ONLY
 # pullback_5phase_state.json. Telegram delivery is serialized through the
@@ -47,9 +46,9 @@ on:
         type: string
         default: ""
       preset:
-        description: "Pullback preset (blank = v2_live, the live default)"
+        description: "Pullback preset (blank = v2_opt, the live default)"
         type: choice
-        options: ["", "v2_live", "v2_exact", "v2_edge", "v2", "v2_buffered", "v1"]
+        options: ["", "v2_opt", "v2_live", "v2_exact", "v2_edge", "v2", "v2_buffered", "v1"]
         default: ""
       dry_run:
         description: "Print alerts instead of sending to Telegram"
@@ -124,7 +123,7 @@ jobs:
           INPUT_PRESET: ${{ inputs.preset || github.event.client_payload.preset }}
           # Live preset (weekly V2 verbatim on the 5-phase anchor); the manual
           # preset input / repository_dispatch payload override it.
-          PULLBACK_PRESET: ${{ inputs.preset || github.event.client_payload.preset || 'v2_live' }}
+          PULLBACK_PRESET: ${{ inputs.preset || github.event.client_payload.preset || 'v2_opt' }}
           INPUT_DRY_RUN: ${{ inputs.dry_run || github.event.client_payload.dry_run }}
           INPUT_FORCE: ${{ inputs.force || github.event.client_payload.force }}
         run: |

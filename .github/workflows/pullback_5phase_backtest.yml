@@ -18,9 +18,10 @@ on:
   workflow_dispatch:
     inputs:
       preset:
-        description: "Model preset (v2_exact = DEFAULT, weekly V2 rules verbatim + 5-phase breakout | v2 = Hybrid Precision | v2_edge = optimized 5-phase breakout sweep winner | v2_exact = weekly V2 rules verbatim, 5-phase breakout | v2_buffered = V2 + 0.15 ATR breakout-low buffer | v2_single = 1-Lot | v2_norally = research | v1 = Legacy 3R)"
+        description: "Model preset (v2_opt = DEFAULT, 2026-12-28 union-anchor optimization: rescue exits + 52W/breadth pillars | v2_exact = weekly V2 rules verbatim, research baseline | v2_live = weekly V2 verbatim pillars | v2 = Hybrid Precision | v2_edge = optimized sweep winner | v2_buffered = V2 + 0.15 ATR breakout-low buffer | v2_single = 1-Lot | v2_norally = research | v1 = Legacy 3R)"
         type: choice
         options:
+          - v2_opt
           - v2_exact
           - v2_live
           - v2
@@ -29,7 +30,7 @@ on:
           - v2_single
           - v2_norally
           - v1
-        default: "v2_exact"
+        default: "v2_opt"
       start:
         description: "First breakout session YYYY-MM-DD"
         type: string
@@ -89,7 +90,7 @@ jobs:
       - name: Run 5-phase pullback backtest & generate PDF
         shell: bash
         env:
-          PB_PRESET: ${{ inputs.preset || github.event.client_payload.preset || 'v2_exact' }}
+          PB_PRESET: ${{ inputs.preset || github.event.client_payload.preset || 'v2_opt' }}
           PB_START: ${{ inputs.start || github.event.client_payload.start || '2021-01-01' }}
           PB_END: ${{ inputs.end || github.event.client_payload.end }}
           PB_MODE: ${{ inputs.entry_mode || github.event.client_payload.entry_mode }}
