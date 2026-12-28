@@ -149,6 +149,40 @@ def test_workflow_templates_match_live_workflows():
             f"workflow_templates/{tpl.name} drifted from .github/workflows/{tpl.name}")
 
 
+def test_anchor_history_floor_shared_by_all_backtests():
+    """With the Phase-1 anchor age uncapped, loaded history depth IS the
+    effective max anchor age. Every backtest engine must load from the same
+    scanner.ANCHOR_HISTORY_FLOOR so the breakout condition is identical in
+    every workflow run."""
+    import scanner as scanner_mod
+    assert scanner_mod.ANCHOR_HISTORY_FLOOR == "2019-06-01"
+    pb = (REPO / "pullback_5phase.py").read_text()
+    assert "ANCHOR_HISTORY_FLOOR" in pb, "pullback backtest must use the shared floor"
+    assert 'since="2019-06-01"' not in pb, "pullback backtest has a private floor literal"
+    tp = (REPO / "backtest_5phase_touch_pdc.py").read_text()
+    assert "ANCHOR_HISTORY_FLOOR" in tp, "touch+PDC backtest must use the shared floor"
+    assert "WARMUP_CALENDAR_DAYS" not in tp, "touch+PDC backtest still bounds anchor age via a window-relative warmup"
+    for name in ("optimize_5phase_touch_pdc.py", "optimize_5phase_edge_risk.py"):
+        src = (REPO / name).read_text()
+        assert "ANCHOR_HISTORY_FLOOR" in src, f"{name} must use the shared floor"
+        assert "Timedelta(days=550)" not in src, f"{name} still bounds anchor age at 550 days"
+    fy = (REPO / "backtest_5y.py").read_text()
+    assert "start_date=ANCHOR_HISTORY_FLOOR" in fy, "5y backtest must download history from the shared floor"
+    assert "signal_start_ts" in fy, "5y backtest must keep the 5Y report window when loading deeper history"
+
+
+def test_5y_backtest_never_silently_publishes_stale_sample():
+    """sample_1291_trades.csv holds OLD 90-180d-rule trades. The 5y backtest
+    must fail loudly on an empty live scan instead of publishing it as a
+    fresh report; publishing is opt-in via ALLOW_STALE_SAMPLE=1."""
+    src = (REPO / "backtest_5y.py").read_text()
+    assert "ALLOW_STALE_SAMPLE" in src, "stale-sample fallback must be env-gated"
+    assert "sys.exit(2)" in src, "empty live scan must fail loudly by default"
+    yml = (REPO / ".github" / "workflows" / "backtest_5y.yml").read_text()
+    assert "allow_stale_sample" in yml, "workflow must expose the opt-in input"
+    assert "ALLOW_STALE_SAMPLE: ${{" in yml, "workflow must map the input to the env flag"
+
+
 # ------------------------------------------------------------ 2. behaviour --
 def test_pullback_enumeration_parity_with_scanner():
     """pullback_5phase.enumerate_5phase_breakouts (pullback alert+backtest
@@ -197,6 +231,8 @@ if __name__ == "__main__":
     test_all_workflow_strategy_scripts_import_scanner()
     test_workflows_only_run_audited_scripts()
     test_workflow_templates_match_live_workflows()
+    test_anchor_history_floor_shared_by_all_backtests()
+    test_5y_backtest_never_silently_publishes_stale_sample()
     test_pullback_enumeration_parity_with_scanner()
     test_touch_pdc_engine_parity_with_scanner()
-    print("\nAll 7 workflow-parity tests passed.")
+    print("\nAll 9 workflow-parity tests passed.")

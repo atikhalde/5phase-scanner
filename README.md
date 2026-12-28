@@ -1,6 +1,6 @@
 # 5-Phase Pattern Scanner — Same Logic as 1291-Trades Backtest
 
-**Logic (exact same as backtest that found 1291 trades on full NSE EQ 2075):**
+**Logic (5-phase, `scanner.py`; the historical 1291-trade study ran the OLD 90–180d anchor window — since 2026-12-28 the Phase-1 anchor age is 90+ trading days with NO upper cap):**
 
 - **Phase1 Anchor:** Max high 90+ trading days old (no upper cap), not broken by CLOSE last 90 days, Days >= 90
 - **Phase2 Dry:** Dry90 >=8 (VolRatio<0.5 count in last 90)
@@ -53,7 +53,7 @@ python full_scanner.py
 ```
 
 ### 3. Past Backtest ( `backtest_5y.yml` )
-- **Runs:** Last 5 years on Nifty500 (500 tickers) with same 1291-trade logic
+- **Runs:** Last 5 years on Nifty500 (500 tickers), 5-phase `scanner.py` logic (history loaded back to `ANCHOR_HISTORY_FLOOR` 2019-06-01 for the uncapped anchor; if the live Yahoo download fails the run FAILS by default — the old-rule `sample_1291_trades.csv` fallback is opt-in via `ALLOW_STALE_SAMPLE=1`)
 - **Output:** `backtest_5y_nifty500.csv` (sorted latest breakout first, symbol first) + `backtest_5y_report.pdf` with:
   - Summary stats, yearly breakdown, trades/month
   - Top 20 latest trades table
@@ -245,8 +245,9 @@ breakout volume, Dry90, anchor extension, entry price, breakout-day gain) →
 rally gate, single-EMA touch; `--no-sweep` disables) → equity/drawdown →
 trade register → winners/losers gallery. Data modes mirror this repo's other
 backtests:
-`--data-dir` (eod2 CSVs, used by the workflow; loader pulls 550 extra calendar
-days of warmup so the 180-bar Phase-1 minimum never clips the signal window),
+`--data-dir` (eod2 CSVs, used by the workflow; history loads from
+`scanner.ANCHOR_HISTORY_FLOOR` = 2019-06-01 so the uncapped Phase-1 anchor
+sees the same depth as every other backtest),
 `--symbols` (Dhan/yfinance dual API), or a full-universe yfinance batch
 (`--years`, `--universe fulleq|nifty500`).
 **Universe (default `fulleq`): the same full NSE EQ universe as the live

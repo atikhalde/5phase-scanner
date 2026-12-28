@@ -88,8 +88,9 @@ universe are scanned; --symbols overrides, --universe nifty500 opts out.
 Usage:
     # eod2 daily CSV directory (used by the GitHub workflow; universe-filtered)
     python backtest_5phase_touch_pdc.py --data-dir /tmp/eod2_data/daily --years 5
-    # explicit signal window (needs ~180+ bars of pre-history before --start;
-    # the loader automatically pulls 550 extra calendar days of warmup)
+    # explicit signal window (history is always loaded from
+    # scanner.ANCHOR_HISTORY_FLOOR (2019-06-01), so the uncapped Phase-1
+    # anchor sees the same depth as pullback_5phase and every other backtest)
     python backtest_5phase_touch_pdc.py --data-dir ./daily --start 2021-01-01
     # a few symbols via Dhan/yfinance dual API
     python backtest_5phase_touch_pdc.py --symbols RELIANCE,TCS --years 5
@@ -119,7 +120,7 @@ ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from scanner import _is_phase3_breakout_bar, prepare_df  # noqa: E402
+from scanner import ANCHOR_HISTORY_FLOOR, _is_phase3_breakout_bar, prepare_df  # noqa: E402
 
 logger = logging.getLogger("backtest_5phase_touch_pdc")
 
@@ -130,7 +131,10 @@ FORWARD_HORIZONS: Tuple[int, ...] = (3, 5, 10, 15, 30, 50)
 HOLD_CAP_HORIZONS: Tuple[int, ...] = (3, 5, 10, 15, 30, 50, 60)
 PAGE_HORIZONS: Tuple[int, ...] = (3, 5, 10, 15)
 
-WARMUP_CALENDAR_DAYS = 550  # >= ~365 trading days >> 180-bar Phase-1 minimum
+# (The old window-relative warmup constant was removed: with the Phase-1
+# anchor age uncapped (min 90d, no max), history depth IS the effective
+# anchor-age bound, so the loader uses the shared scanner.ANCHOR_HISTORY_FLOOR
+# — identical to pullback_5phase — instead of a window-relative warmup.)
 
 
 # --------------------------------------------------------------------------- #
@@ -1951,7 +1955,7 @@ def main(argv=None) -> int:
         start_ts = pd.Timestamp(args.start)
     else:
         start_ts = end_ts - pd.Timedelta(days=int(args.years) * 365)
-    load_since = (start_ts - pd.Timedelta(days=WARMUP_CALENDAR_DAYS)).strftime("%Y-%m-%d")
+    load_since = ANCHOR_HISTORY_FLOOR  # shared floor: identical anchor depth in every backtest
     start_str, end_str = start_ts.strftime("%Y-%m-%d"), end_ts.strftime("%Y-%m-%d")
 
     params = params_from_preset(args.preset)

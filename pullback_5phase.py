@@ -60,7 +60,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from scanner import prepare_df, _is_phase3_breakout_bar
+from scanner import ANCHOR_HISTORY_FLOOR, prepare_df, _is_phase3_breakout_bar
 
 ROOT = Path(__file__).resolve().parent
 log = logging.getLogger("pullback_5phase")
@@ -977,7 +977,7 @@ def norm_key(sym: str) -> str:
     return re.sub(r"[^a-z0-9]", "", sym.lower())
 
 
-def load_daily_csv(path: Path, since: str = "2019-06-01", until: str | None = None) -> pd.DataFrame | None:
+def load_daily_csv(path: Path, since: str = ANCHOR_HISTORY_FLOOR, until: str | None = None) -> pd.DataFrame | None:
     """Read eod2 (Date,Open,High,Low,Close,Volume[,Series]) or bhavcopy CSVs."""
     try:
         df = pd.read_csv(path)
@@ -1869,7 +1869,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Scanning {len(paths)} files in {data_dir} ...")
         for p in paths:
             sym = p.stem.upper().replace(".NS", "")
-            df = load_daily_csv(p, since="2019-06-01", until=args.end or None)
+            df = load_daily_csv(p, since=ANCHOR_HISTORY_FLOOR, until=args.end or None)
             if df is None or len(df) < 200:
                 continue
             breadth_frames[sym] = df
@@ -1882,7 +1882,7 @@ def main(argv: list[str] | None = None) -> int:
         syms = [s.strip().upper().replace(".NS", "") for s in args.symbols.split(",") if s.strip()]
         print(f"Fetching {len(syms)} symbols via Dhan/yfinance ...")
         for sym in syms:
-            df = fetch_yfinance_daily(sym, "2019-06-01", args.end or None)
+            df = fetch_yfinance_daily(sym, ANCHOR_HISTORY_FLOOR, args.end or None)
             if df is None or len(df) < 200:
                 print(f"  {sym}: no data")
                 continue

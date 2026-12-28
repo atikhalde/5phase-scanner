@@ -1,15 +1,20 @@
 """
-Past Backtest Last 5 Years — Same logic that found 1291 trades
-Fixed for GitHub Actions yfinance rate limiting - with fallback to cached sample
+Past Backtest Last 5 Years (5-phase scanner.py logic; history loaded back to
+scanner.ANCHOR_HISTORY_FLOOR so the uncapped Phase-1 anchor sees the same
+depth as every other backtest — the REPORT window stays the last 5 years).
+If the live Yahoo download fails/rate-limits, the run FAILS by default; the
+old sample_1291_trades.csv fallback (old 90-180d-rule trades) is opt-in only
+via ALLOW_STALE_SAMPLE=1 and is always clearly marked as stale.
 """
 
 import os
+import sys
 import csv
 import time
 import pandas as pd
 import yfinance as yf
 from datetime import datetime, timedelta
-from scanner import scan_5phase, prepare_df
+from scanner import ANCHOR_HISTORY_FLOOR, prepare_df, scan_5phase
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
@@ -74,7 +79,12 @@ def download_batch(tickers, start, end, max_retries=3):
 def run_backtest():
     symbols=load_nifty500()
     print(f"Backtesting {len(symbols)} symbols last 5Y")
-    start_date=(datetime.now()-timedelta(days=5*365)).strftime("%Y-%m-%d")
+    signal_start=(datetime.now()-timedelta(days=5*365)).strftime("%Y-%m-%d")
+    signal_start_ts=pd.Timestamp(signal_start)
+    # Deep history for the UNCAPPED Phase-1 anchor (min 90d, no max): the
+    # download starts at the shared floor so every backtest evaluates the
+    # same anchor depth; trades are filtered back to the 5Y report window.
+    start_date=ANCHOR_HISTORY_FLOOR
     end_date=(datetime.now()+timedelta(days=1)).strftime("%Y-%m-%d")
 
     all_trades=[]
@@ -98,6 +108,8 @@ def run_backtest():
                     df=hist[['Date','Open','High','Low','Close','Volume']].copy()
                     trades=scan_5phase(df)
                     for tr in trades:
+                        if pd.Timestamp(tr['breakout_date']).normalize() < signal_start_ts:
+                            continue    # warmup bar older than the 5Y report window
                         tr['ticker']=ns
                         for k in ['anchor_date','breakout_date','rally_high_date','shake_low_date','reversal_date']:
                             if k in tr and hasattr(tr[k], 'strftime'):
@@ -130,6 +142,8 @@ def run_backtest():
                 df=df.dropna()
                 trades=scan_5phase(df)
                 for tr in trades:
+                    if pd.Timestamp(tr['breakout_date']).normalize() < signal_start_ts:
+                        continue    # warmup bar older than the 5Y report window
                     tr['ticker']=sym_ns
                     for k in ['anchor_date','breakout_date','rally_high_date','shake_low_date','reversal_date']:
                         if k in tr and hasattr(tr[k], 'strftime'):
@@ -142,18 +156,27 @@ def run_backtest():
 
     df_trades=pd.DataFrame(all_trades)
     stale_report = False
-    # FALLBACK: if no trades due to Yahoo rate limit blocking GitHub Actions, use cached sample
+    # FALLBACK (opt-in only): sample_1291_trades.csv holds trades produced by
+    # the OLD 90-180d anchor rule — publishing it as a fresh report would
+    # misrepresent the current engine. Default: fail loudly so the workflow
+    # turns red instead of silently emitting old-rule results.
     if df_trades.empty:
-        print("No trades found due to Yahoo rate limit - using cached sample_1291_trades.csv")
-        fallback_paths=["sample_1291_trades.csv","FINAL_CORRECTED_V8_SYMBOL_REVERSAL_BREAKOUT.csv","/home/user/FINAL_CORRECTED_V8_SYMBOL_REVERSAL_BREAKOUT.csv"]
-        for fp in fallback_paths:
-            if os.path.exists(fp):
-                print(f"Loading fallback {fp}")
-                cached=pd.read_csv(fp)
-                if 'ticker' in cached.columns:
-                    df_trades=cached
-                    stale_report=True
-                    break
+        if os.environ.get("ALLOW_STALE_SAMPLE") == "1":
+            print("No live trades (Yahoo rate limit?) - ALLOW_STALE_SAMPLE=1: loading cached sample_1291_trades.csv")
+            fallback_paths=["sample_1291_trades.csv","FINAL_CORRECTED_V8_SYMBOL_REVERSAL_BREAKOUT.csv","/home/user/FINAL_CORRECTED_V8_SYMBOL_REVERSAL_BREAKOUT.csv"]
+            for fp in fallback_paths:
+                if os.path.exists(fp):
+                    print(f"Loading fallback {fp}")
+                    cached=pd.read_csv(fp)
+                    if 'ticker' in cached.columns:
+                        df_trades=cached
+                        stale_report=True
+                        break
+        else:
+            print("ERROR: live scan produced 0 trades (likely Yahoo rate limiting on Actions).")
+            print("Refusing to publish sample_1291_trades.csv (OLD 90-180d-rule trades) as a fresh report.")
+            print("Re-run, or set ALLOW_STALE_SAMPLE=1 (workflow input allow_stale_sample) to knowingly publish the stale sample.")
+            sys.exit(2)
 
     if df_trades.empty:
         print("Still empty - creating placeholder")
@@ -216,7 +239,7 @@ def run_backtest():
     styles=getSampleStyleSheet()
     story=[]
 
-    story.append(Paragraph(f"5-Phase Pattern Backtest — Last 5 Years ({start_date} to {datetime.now().date()})", styles['Title']))
+    story.append(Paragraph(f"5-Phase Pattern Backtest — Last 5 Years ({signal_start} to {datetime.now().date()})", styles['Title']))
     story.append(Spacer(1,12))
     if stale_report:
         story.append(Paragraph("⚠️ STALE CACHE: live downloads failed; this report uses sample_1291_trades.csv, NOT fresh market data.", styles['Normal']))
@@ -224,7 +247,7 @@ def run_backtest():
     story.append(Paragraph(f"Universe: Nifty500 ({len(symbols)} symbols) | Total Trades: {len(df_trades)} | Unique Tickers: {df_trades['ticker'].nunique() if not df_trades.empty else 0}", styles['Normal']))
     story.append(Paragraph(f"Trades per Month: {len(df_trades)/60:.2f} | Avg Max Gain 130d (sample {len(perf_df)}): {avg_max_gain:.1f}% | TP1 Hit: {tp1_rate*100:.1f}% | TP2 Hit: {tp2_rate*100:.1f}%", styles['Normal']))
     story.append(Spacer(1,12))
-    story.append(Paragraph("Logic: Same as FINAL_CORRECTED_V8_SYMBOL_REVERSAL_BREAKOUT.csv (1291 trades on 2075 EQ)", styles['Normal']))
+    story.append(Paragraph("Logic: 5-phase Phase1 anchor = max High 90+ trading days old (no upper cap), not broken by CLOSE 90d + Dry90>=8 + Breakout Vol>1.5 Close>Anchor+EMA50, Rally>Breakout*1.01 (ABDL fix), Shake Vol<1.0 Drop 4-25%, Reversal close>prev high Vol>0.6 (scanner.py). The historical 1291-trade study ran the OLD 90-180d anchor window.", styles['Normal']))
     story.append(Paragraph("Anchor 90+d (no upper cap) close not broken, Dry90>=8, Breakout Vol>1.5 Close>Anchor+EMA50, Rally>Breakout*1.01 (ABDL fix), Shake Vol<1.0 Drop 4-25%, Reversal close>prev high Vol>0.6", styles['Normal']))
     story.append(Spacer(1,12))
 
@@ -265,7 +288,7 @@ def run_backtest():
         story.append(Paragraph("ABDL 06/07/2026: 0 trades — correctly filtered as failed breakout (no rally >1% above breakout high)", styles['Normal']))
         story.append(Spacer(1,12))
 
-    story.append(Paragraph("Full trades CSV: backtest_5y_nifty500.csv sorted by latest breakout first, symbol first column. Logic verified with ABDL 0, CNL 22-23 July low-vol trap, AEGISVOPAK 17 July hammer -> 20 July entry. If live Yahoo download fails in GitHub Actions, uses cached sample_1291_trades.csv (1291 trades).", styles['Normal']))
+    story.append(Paragraph("Full trades CSV: backtest_5y_nifty500.csv sorted by latest breakout first, symbol first column. Logic verified with ABDL 0, CNL 22-23 July low-vol trap, AEGISVOPAK 17 July hammer -> 20 July entry. If the live Yahoo download fails in GitHub Actions, the run FAILS by default; ALLOW_STALE_SAMPLE=1 opts in to publishing cached sample_1291_trades.csv (OLD 90-180d-rule trades, clearly marked).", styles['Normal']))
 
     doc.build(story)
     print(f"PDF saved {pdf_path}")

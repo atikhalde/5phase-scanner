@@ -60,7 +60,7 @@ from backtest_5phase_touch_pdc import (  # noqa: E402
     load_daily_csv,
     normalize_daily,
 )
-from scanner import _is_phase3_breakout_bar, prepare_df  # noqa: E402
+from scanner import ANCHOR_HISTORY_FLOOR, _is_phase3_breakout_bar, prepare_df  # noqa: E402
 
 logger = logging.getLogger("optimize_5phase_touch_pdc")
 COST_PCT = 0.25
@@ -569,7 +569,7 @@ def main(argv=None) -> int:
 
     end_ts = pd.Timestamp(args.end) if args.end else pd.Timestamp(date.today())
     start_ts = pd.Timestamp(args.start) if args.start else end_ts - pd.Timedelta(days=int(args.years) * 365)
-    load_since = (start_ts - pd.Timedelta(days=550)).strftime("%Y-%m-%d")
+    load_since = ANCHOR_HISTORY_FLOOR  # shared floor: identical anchor depth in every backtest
     start_str, end_str = start_ts.strftime("%Y-%m-%d"), end_ts.strftime("%Y-%m-%d")
 
     frames: Dict[str, pd.DataFrame] = {}

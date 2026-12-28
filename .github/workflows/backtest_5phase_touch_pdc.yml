@@ -8,8 +8,10 @@ name: 5-Phase Breakout EMA9/EMA15 Touch + PDC Backtest
 # 5-12%, EMA9-break trail, hold cap, 0.25% round-trip cost in net stats.
 #
 # Read-only, manually-triggered research job. Data comes from the eod2 daily
-# archive (same source as pullback_5phase_backtest.yml) so the ~180-bar
-# 5-phase warmup is always available, filtered to the SAME universe as the
+# archive (same source as pullback_5phase_backtest.yml), loaded back to
+# scanner.ANCHOR_HISTORY_FLOOR (2019-06-01) so the uncapped Phase-1 anchor
+# (min 90d, no max) sees the same history depth as every other backtest,
+# filtered to the SAME universe as the
 # live scanner by default (--universe fulleq = full NSE EQ via
 # full_scanner.load_full_eq_symbols; --symbols overrides the filter).
 # Produces PDF + trades CSV + meta JSON + horizon MD as artifacts;
