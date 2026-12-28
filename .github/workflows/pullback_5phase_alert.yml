@@ -5,7 +5,7 @@ name: Pullback 2-3 Candle Entry (5-Phase Hybrid Alert)
 # with the Stage-1 anchor swapped: 26W weekly breakout -> 5-phase Phase1+2+3.
 #
 #   Anchor   Fresh 5-phase Phase1+2+3 breakouts (scanner.py parity):
-#            anchor 90-180d old, Dry90>=8, Close>Anchor + Vol>1.5x + Close>EMA50
+#            anchor 90+d old (no upper cap), Dry90>=8, Close>Anchor + Vol>1.5x + Close>EMA50
 #   Entry    Green buyer-rejection Turn Candle strictly on Candle +2 or +3
 #            (weekly V2 verbatim, preset v2_live: CLV>=0.60,
 #             PB_Vol<=0.85x Brk_Vol, Turn_Vol>=0.85x PB_Vol, depth<=1.8xATR,

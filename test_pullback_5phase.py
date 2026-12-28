@@ -76,7 +76,7 @@ def test_enumerate_finds_breakout():
     # maths differs slightly — then just assert no crash and valid fields).
     for e in evs:
         assert e.anchor_high > 0
-        assert 90 <= e.days_since <= 180
+        assert e.days_since >= 90   # anchor age: min 90d, no upper cap
         assert e.dry90 >= 8
         assert e.vol_break > 1.5
 

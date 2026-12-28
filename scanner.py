@@ -2,7 +2,7 @@
 Exact same conditions which produced 1291 trades on full NSE EQ 2075
 Final v8 with rally continuation filter (ABDL fix)
 
-Phase1: Anchor = max High in [i-180:i-90] trading days, DaysSince 90-180, not broken by CLOSE last 90 days
+Phase1: Anchor = max High 90+ trading days ago (max High of ALL bars before i-90, no upper age cap), DaysSince >= 90, not broken by CLOSE last 90 days
 Phase2: Dry90 >=8 (dry = VolRatio<0.5)
 Phase3: Breakout Close > Anchor + VolRatio>1.5 + Close>EMA50
 Phase4a: Rally continuation 1-7 days after breakout, rally_high > breakout_high*1.01 (proves breakout survived, filters failed breakouts like ABDL)
@@ -68,13 +68,15 @@ def _check_breakout_confirmed(df, i, n, dry_thresh=8, vol_break=1.5):
         return None
     if i < 180:
         return None
-    anchor_window = df.iloc[i-180:i-90]
+    # Phase 1 anchor: highest High of ALL bars at least ~90 days old. The
+    # anchor age has a 90-day minimum but NO upper cap (180d cap removed).
+    anchor_window = df.iloc[0:i-90]
     anchor_high = anchor_window['High'].max()
     if pd.isna(anchor_high):
         return None
     anchor_idx = anchor_window[anchor_window['High'] == anchor_high].index[-1]
     days_since = i - anchor_idx
-    if days_since < 90 or days_since > 180:
+    if days_since < 90:
         return None
     last90 = df.iloc[i-90:i]
     if last90['Close'].max() >= anchor_high:
@@ -575,13 +577,15 @@ def _is_phase3_breakout_bar(df, i, dry_thresh=8, vol_break=1.5):
         return None
     if pd.isna(df.loc[i, 'VolMA20']) or pd.isna(df.loc[i, 'EMA50']) or pd.isna(df.loc[i, 'Dry90']):
         return None
-    anchor_window = df.iloc[i-180:i-90]
+    # Phase 1 anchor: highest High of ALL bars at least ~90 days old. The
+    # anchor age has a 90-day minimum but NO upper cap (180d cap removed).
+    anchor_window = df.iloc[0:i-90]
     anchor_high = anchor_window['High'].max()
     if pd.isna(anchor_high):
         return None
     anchor_idx = anchor_window[anchor_window['High'] == anchor_high].index[-1]
     days_since = i - anchor_idx
-    if days_since < 90 or days_since > 180:
+    if days_since < 90:
         return None
     last90 = df.iloc[i-90:i]
     if last90['Close'].max() >= anchor_high:

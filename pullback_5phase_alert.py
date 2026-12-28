@@ -8,8 +8,8 @@ strategy change — the Stage-1 anchor:
 
     weekly Stage-1 : fresh 26W weekly breakout (strategy.py 13-condition gate)
     here  Stage-1 : fresh 5-Phase Phase1+2+3 breakout (scanner.py parity:
-                     anchor 90-180d, Dry90>=8, Close>Anchor + VolRatio>1.5
-                     + Close>EMA50), via enumerate_5phase_breakouts()
+                     anchor 90+d (no upper cap), Dry90>=8, Close>Anchor +
+                     VolRatio>1.5 + Close>EMA50), via enumerate_5phase_breakouts()
 
 Every Stage-2 rule is weekly V2 verbatim (default preset `v2_live` =
 `v2_exact` + the two anchor-agnostic pillars v2_exact had dropped):

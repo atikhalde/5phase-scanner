@@ -92,7 +92,7 @@ def make_shake_green_df(n=620, seed=3, i_off=22, rally_gap=5, shake_from_end=2,
     # Plenty of dry (VolRatio < 0.5) days before the breakout -> Dry90 >= 8
     df.loc[rng.random(n) < 0.25, 'Volume'] *= 0.3
     # Keep every pre-breakout bar under the anchor so the anchor is the unique
-    # max High of its 90-180d window for every seed.
+    # max High of the 90d+ anchor window for every seed.
     df.loc[df.index < i, 'High'] = df.loc[df.index < i, 'High'].clip(upper=98.0)
     df.loc[df.index < i, 'Close'] = df.loc[df.index < i, 'Close'].clip(upper=97.5)
     df.loc[anchor_idx, 'High'] = ANCHOR_HIGH

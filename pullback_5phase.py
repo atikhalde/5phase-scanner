@@ -3,8 +3,8 @@
 5-Phase Breakout + 2-3 Candle Pullback Turn Backtest (Hybrid).
 
 Stage-1 anchor is THIS repo's 5-phase breakout (scanner.py), NOT weekly's 26W:
-  Phase1: Anchor = max High in [i-180:i-90], DaysSince 90-180, not broken by
-          CLOSE in last 90 days
+  Phase1: Anchor = max High 90+ trading days ago (all bars before i-90, no
+          upper age cap), DaysSince >= 90, not broken by CLOSE in last 90 days
   Phase2: Dry90 >= 8 (Dry = VolRatio < 0.5, VolRatio = Volume / VolMA20)
   Phase3: Close > Anchor + VolRatio > 1.5 + Close > EMA50
   Phase4a (rally, hybrid addition): rally_high in [i+1 .. entry_bar] must
@@ -1101,7 +1101,7 @@ def print_report(params: PullbackParams, n_symbols: int, n_events: int,
     print(f"\n{'=' * 92}")
     print(f"  5-PHASE BREAKOUT · 2-3 CANDLE PULLBACK BACKTEST  [Preset: {params.preset_name.upper()}]")
     print(f"{'=' * 92}")
-    print(f"  Breakout: Phase1 anchor 90-180d + Dry90>={params.dry_thresh} + Vol>{params.vol_break}x + EMA50 "
+    print(f"  Breakout: Phase1 anchor 90+d (no upper cap) + Dry90>={params.dry_thresh} + Vol>{params.vol_break}x + EMA50 "
           f"| Rally {('x%.2f %s' % (params.rally_mult, 'by entry' if params.require_rally_by_entry else 'in 7d')) if params.require_rally else 'off (weekly V2 parity)'}")
     print(f"  Pullback: depth<={params.max_pullback_atr}xATR, undercut_anchor>=-{params.max_undercut_anchor_pct}%, "
           f"pb_vol<={params.max_pb_vol_ratio}x, turn_vol>={params.min_turn_vol_ratio:.2f}x")
@@ -1624,7 +1624,8 @@ def build_study(loaded, feats_map, base_params: "PullbackParams",
         ("Undercut -2% to 0%", -2.0, 0.0), ("At/above anchor (≥0%)", 0.0, 1e9)])
     slices["3.9 By anchor age"] = _spec("days_since", [
         ("Anchor 90–110d", 90, 111), ("Anchor 111–130d", 111, 131),
-        ("Anchor 131–150d", 131, 151), ("Anchor 151–180d", 151, 181)])
+        ("Anchor 131–150d", 131, 151), ("Anchor 151–180d", 151, 181),
+        ("Anchor > 180d", 181, 1e9)])
     slices["3.10 By breakout day return"] = _spec("brk_day_ret", [
         ("Breakout day < 0%", -1e9, 0.0), ("Breakout day 0–2%", 0.0, 2.0),
         ("Breakout day 2–5%", 2.0, 5.0), ("Breakout day ≥ 5%", 5.0, 1e9)])

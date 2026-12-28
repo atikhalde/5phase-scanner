@@ -225,7 +225,7 @@ def run_backtest():
     story.append(Paragraph(f"Trades per Month: {len(df_trades)/60:.2f} | Avg Max Gain 130d (sample {len(perf_df)}): {avg_max_gain:.1f}% | TP1 Hit: {tp1_rate*100:.1f}% | TP2 Hit: {tp2_rate*100:.1f}%", styles['Normal']))
     story.append(Spacer(1,12))
     story.append(Paragraph("Logic: Same as FINAL_CORRECTED_V8_SYMBOL_REVERSAL_BREAKOUT.csv (1291 trades on 2075 EQ)", styles['Normal']))
-    story.append(Paragraph("Anchor 90-180d close not broken, Dry90>=8, Breakout Vol>1.5 Close>Anchor+EMA50, Rally>Breakout*1.01 (ABDL fix), Shake Vol<1.0 Drop 4-25%, Reversal close>prev high Vol>0.6", styles['Normal']))
+    story.append(Paragraph("Anchor 90+d (no upper cap) close not broken, Dry90>=8, Breakout Vol>1.5 Close>Anchor+EMA50, Rally>Breakout*1.01 (ABDL fix), Shake Vol<1.0 Drop 4-25%, Reversal close>prev high Vol>0.6", styles['Normal']))
     story.append(Spacer(1,12))
 
     if not df_trades.empty:
