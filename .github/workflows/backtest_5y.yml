@@ -21,6 +21,8 @@ on:
         required: false
         default: false
         type: boolean
+  repository_dispatch:
+    types: [backtest_5y]
   schedule:
     # Weekly on Sunday at 2 AM UTC to refresh backtest PDF
     - cron: '0 2 * * 0'
