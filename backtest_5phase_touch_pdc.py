@@ -8,8 +8,9 @@ A faithful port of atikhalde/flag-and-pole's
 
     flag-and-pole (gap_touch_pdc)          this engine (5phase_touch_pdc)
     ------------------------------------   ----------------------------------
-    Rule 2  Gap-up open in [5%, 7%]        Phase1 Anchor: max High 90-180d ago,
-            Mon/Wed only                          not broken by CLOSE in last 90d
+    Rule 2  Gap-up open in [5%, 7%]        Phase1 Anchor: max High 90+d ago
+            Mon/Wed only                          (no upper cap), not broken by
+                                                  CLOSE in last 90d
     Rule 3  Close gain >= +5%              Phase2 Dry90(prev bar) >= 8
                                            Phase3 Close > Anchor + VolRatio > 1.5
                                                   + Close > EMA50
@@ -222,7 +223,7 @@ class FivePhaseTouchPdcTrade:
     breakout_date: str
     anchor_date: str
     anchor_high: float
-    days_since: int                  # breakout bar - anchor bar (90..180)
+    days_since: int                  # breakout bar - anchor bar (>= 90, no cap)
     dry90: int                       # Dry90 on the bar BEFORE the breakout
     dry30: int
     vol_break: float                 # VolRatio on the breakout bar (> 1.5)
@@ -1079,7 +1080,7 @@ def _rules_text(meta: Dict[str, Any]) -> str:
                  str(p.get("trail_mode", "ema9")), "EMA9-break trail")
     dows = ",".join(p.get("allowed_breakout_dows") or []) or "all weekdays"
     return (
-        "Signal : 5-phase Phase1 anchor (max High 90-180d, unbroken by close 90d) "
+        "Signal : 5-phase Phase1 anchor (max High 90+d, no cap, unbroken by close 90d) "
         f"+ {dry_txt} + Close>Anchor, "
         f"VolRatio>{p.get('vol_break', 1.5)}, Close>EMA50 | rally-by-entry: {rally}\n"
         f"Touch  : Low pierces {both}; {window}\n"

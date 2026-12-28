@@ -117,7 +117,8 @@ This repo already contained a hybrid port (`pullback_5phase.py` backtest +
 | `v2_edge` (sweep winner on this anchor) | 87 | 52.9% | +5.23% | 3.12 | +6.47 / +4.26 |
 
 So the anchor swap alone is worth roughly **half** the PDF expectancy — the 26W+52W weekly
-gate is a stronger Stage-1 than a 90–180d daily anchor. But the shipped live alert had also
+gate is a stronger Stage-1 than a 90+d daily anchor (the swap was measured with the old 90–180d
+cap). But the shipped live alert had also
 drifted from weekly V2 in ways that have nothing to do with the anchor:
 
 | # | Gap in the old live alert | Fix |
@@ -137,7 +138,7 @@ Stage-1 is the **only** strategy difference. Weekly's Stage-2 concepts map onto 
 
 | Weekly (26W) concept | 5-Phase equivalent |
 |---|---|
-| `level_26w` (prior 26 weekly highs before the breakout Monday) | `anchor_high` = max High 90–180 trading days ago, unbroken by close for 90d (Phase 1) |
+| `level_26w` (prior 26 weekly highs before the breakout Monday) | `anchor_high` = max High 90+ trading days ago (no upper cap), unbroken by close for 90d (Phase 1) |
 | Breakout gate (13-condition weekly momentum) | Phase 3: `Close > anchor + VolRatio > 1.5 + Close > EMA50`, with Dry90 ≥ 8 (Phase 2) — `scanner.py` parity via `enumerate_5phase_breakouts` |
 | `level_52w` (prior 52 weekly highs); `is_52w = brk_close > 52W or 26W ≥ 0.985×52W` | `level_52w` = max High of prior 252 sessions (daily analogue); `is_52w = brk_close > 52W or anchor ≥ 0.985×52W` |
 | Undercut ≤4% vs 26W level | Undercut ≤4% vs `anchor_high` |

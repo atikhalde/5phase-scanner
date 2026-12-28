@@ -37,8 +37,9 @@ from telegram_helper import format_shakeout_alert
 
 
 # ---------------------------------------------------------------------------
-# ORIGINAL scan_5phase -- copy from before the refactor, used ONLY for the
-# equivalence test.  Must not be modified.
+# CANONICAL scan_5phase -- inline copy of the scanner.py logic, used ONLY for
+# the equivalence test.  Keep in sync with scanner.py (re-baselined when the
+# Phase-1 anchor age cap was removed: min 90 days, no upper cap).
 # ---------------------------------------------------------------------------
 def original_scan_5phase(df, dry_thresh=8, vol_break=1.5, vol_shake_max=1.0,
                          vol_rev_min=0.6, drop_min=4, drop_max=25):
@@ -53,13 +54,13 @@ def original_scan_5phase(df, dry_thresh=8, vol_break=1.5, vol_shake_max=1.0,
             i += 1; continue
         if i < 180:
             i += 1; continue
-        anchor_window = df.iloc[i-180:i-90]
+        anchor_window = df.iloc[0:i-90]   # anchor age: min 90d, no upper cap
         anchor_high = anchor_window['High'].max()
         if pd.isna(anchor_high):
             i += 1; continue
         anchor_idx = anchor_window[anchor_window['High'] == anchor_high].index[-1]
         days_since = i - anchor_idx
-        if days_since < 90 or days_since > 180:
+        if days_since < 90:
             i += 1; continue
         last90 = df.iloc[i-90:i]
         if last90['Close'].max() >= anchor_high:
@@ -594,6 +595,53 @@ def test_format_shakeout_alert():
     print("[11] format_shakeout_alert produces valid Telegram Markdown message (level touch stated truthfully)")
 
 
+def test_anchor_older_than_180_accepted():
+    """Phase-1 anchor age has a 90-day minimum but NO upper cap: a pivot high
+    250 trading days old must still qualify (previously capped at 180)."""
+    n = 400
+    i = n - 10                                   # breakout bar; 4a rally follows
+    anchor_idx = i - 250                         # 250d old -- beyond the old 180d cap
+    assert anchor_idx >= 0
+    dates = pd.bdate_range('2023-01-02', periods=n)
+    high = np.full(n, 101.0)
+    low = np.full(n, 99.0)
+    close = np.full(n, 100.0)
+    open_ = np.full(n, 100.0)
+    vol = np.full(n, 1_000_000.0)
+    # 10 isolated dry days inside the last-90 window -> Dry90 = 10 >= 8 at i-1
+    # (spaced 3 apart so each dry bar's 20d vol window stays mostly 1M bars
+    # and VolRatio < 0.5 holds for every one of them).
+    for k in range(i - 90, i - 60, 3):
+        vol[k] = 100_000.0
+    df = pd.DataFrame({'Date': dates, 'Open': open_, 'High': high,
+                       'Low': low, 'Close': close, 'Volume': vol})
+    # Anchor: the unique highest high, 250 bars before the breakout bar.
+    df.loc[anchor_idx, 'High'] = 130.0
+    df.loc[anchor_idx, 'Close'] = 129.0
+    # Last-90 closes stay below the anchor (they are all 100.0).
+    # Breakout bar: close > anchor, big volume, > EMA50.
+    df.loc[i, 'Open'] = 128.0
+    df.loc[i, 'High'] = 132.5
+    df.loc[i, 'Low'] = 127.5
+    df.loc[i, 'Close'] = 132.0
+    df.loc[i, 'Volume'] = 5_000_000.0
+    # Phase 4a rally right after the breakout bar.
+    for k in range(1, 4):
+        df.loc[i + k, 'High'] = 136.0
+        df.loc[i + k, 'Close'] = 134.0
+
+    prep = prepare_df(df)
+    bo = _is_phase3_breakout_bar(prep, i)
+    assert bo is not None, "anchor 250d old must pass Phase 1+2+3 (no 180d cap)"
+    assert bo['days_since'] == 250, bo['days_since']
+    assert float(bo['anchor_high']) == 130.0
+    conf = _check_breakout_confirmed(prep, i, n)
+    assert conf is not None, "anchor 250d old must also pass the 4a-confirmed path"
+    assert conf['days_since'] == 250
+    print(f"[14] anchor age uncapped: breakout accepted with anchor 250d old "
+          f"(days_since={bo['days_since']}, was capped at 180 before)")
+
+
 if __name__ == "__main__":
     test_scan_5phase_unchanged()
     test_pending_breakout_detected()
@@ -608,4 +656,5 @@ if __name__ == "__main__":
     test_shakeout_not_fired_when_level_not_reached()
     test_shakeout_not_fired_when_level_broken()
     test_format_shakeout_alert()
-    print("\nAll 13 tests passed.")
+    test_anchor_older_than_180_accepted()
+    print("\nAll 14 tests passed.")
