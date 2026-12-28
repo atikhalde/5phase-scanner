@@ -150,6 +150,7 @@ class TouchPdcParams:
     # Stage-1: 5-phase Phase1+2+3 breakout (scanner.py parity)
     dry_thresh: int = 8
     max_dry90: Optional[int] = None     # reject breakouts with Dry90 above this (edge preset: 30)
+    min_dry90: Optional[int] = None     # reject breakouts with Dry90 below this (edge preset: 10)
     vol_break: float = 1.5
     require_rally_by_entry: bool = False  # causal Phase-4a gate (see module doc)
     rally_mult: float = 1.01
@@ -192,7 +193,7 @@ def params_from_preset(preset: str = "edge") -> TouchPdcParams:
     the only family positive on BOTH IS (<2024) and OOS (>=2024) halves with
     n>=60), refined by ``optimize_5phase_edge_risk.py`` (winner-trait +
     reduced-risk study). Either-EMA (EMA9-or-EMA15) touch, causal
-    rally-by-entry gate, entry wait restricted to 8-10 bars, Dry90<=30,
+    rally-by-entry gate, entry wait restricted to 9-10 bars, Dry90 10-30,
     risk band 5-11%, wide swing-low SL (-0.5% initial buffer; trail
     disabled so the trail re-anchor buffer never applies), no EMA trail,
     10-session hold. 5Y full-universe validation (b511_dry90_le30):
@@ -207,9 +208,10 @@ def params_from_preset(preset: str = "edge") -> TouchPdcParams:
             preset_name="edge",
             require_both_ema_touch=False,
             require_rally_by_entry=True,
-            min_wait_days=8,
+            min_wait_days=9,
             max_wait_days=10,
             max_dry90=30,
+            min_dry90=10,
             min_risk_pct=5.0,
             max_risk_pct=11.0,
             sl_buffer_pct=0.5,
@@ -602,6 +604,11 @@ def backtest_symbol_5phase_touch_pdc(
             _dv = bo.get("dry90")
             if _dv is not None and int(_dv) > int(p.max_dry90):
                 _bump(funnel, "dry90_above_max")
+                continue
+        if p.min_dry90 is not None:
+            _dv = bo.get("dry90")
+            if _dv is not None and int(_dv) < int(p.min_dry90):
+                _bump(funnel, "dry90_below_min")
                 continue
         if p.min_price > 0 and closes[g] < p.min_price:
             _bump(funnel, "signal_price_low")
@@ -1906,6 +1913,8 @@ def _parse_args(argv=None):
     ap.add_argument("--dry-thresh", type=int, default=None)
     ap.add_argument("--max-dry90", type=int, default=None,
                     help="Reject breakouts with Dry90 above this (edge preset: 30)")
+    ap.add_argument("--min-dry90", type=int, default=None,
+                    help="Reject breakouts with Dry90 below this (edge preset: 10)")
     ap.add_argument("--vol-break", type=float, default=None)
     ap.add_argument("--require-rally-by-entry", dest="require_rally_by_entry",
                     action=argparse.BooleanOptionalAction, default=None,
@@ -1962,7 +1971,7 @@ def main(argv=None) -> int:
     params = params_from_preset(args.preset)
     _overrides: Dict[str, Any] = {}
     for _attr, _cast in [
-        ("dry_thresh", int), ("max_dry90", int), ("vol_break", float), ("ema_fast", int), ("ema_slow", int),
+        ("dry_thresh", int), ("max_dry90", int), ("min_dry90", int), ("vol_break", float), ("ema_fast", int), ("ema_slow", int),
         ("max_wait_days", int), ("min_wait_days", int), ("ema_touch_tolerance_pct", float),
         ("min_entry_price", float), ("max_entry_price", float), ("min_signal_price", float),
         ("sl_buffer_pct", float), ("min_risk_pct", float), ("max_risk_pct", float),

@@ -13,7 +13,7 @@ the backtest would take — no re-implemented signal logic:
     Touch   : first candle after the breakout whose Low pierces the EMA(s)
               (edge preset: EMA9 OR EMA15) inside the wait window
     Entry   : NEXT candle closes > EMA9 and > prior close (PDC), filled at
-              its close; entry wait must be 8-10 sessions (edge preset)
+              its close; entry wait must be 9-10 sessions (edge preset)
     Gates   : causal rally-by-entry (high > breakout high x1.01 by entry),
               entry ₹100-2000, stop-distance (risk %) 5-11%
     Stop    : swing low (breakout+1..entry) -0.5%, static (no trail)
@@ -38,7 +38,7 @@ optional .alert-state alert outbox (shared dedup registry owned by the
 notification job, exactly like the pullback/daily/full scanner workflows).
 
 Preset: --preset / env TOUCHPDC_PRESET, default `edge` (either-EMA touch,
-wait 8-10, rally gate, Dry90<=30, risk 5-11%, wide SL, no trail, hold 10 —
+wait 9-10, rally gate, Dry90 10-30, risk 5-11%, wide SL, no trail, hold 10 —
 the IS/OOS-validated preset from optimize_5phase_touch_pdc.py +
 optimize_5phase_edge_risk.py). `--preset default` = flag-and-pole parity.
 """

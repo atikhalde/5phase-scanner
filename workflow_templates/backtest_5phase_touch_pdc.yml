@@ -64,7 +64,7 @@ on:
         default: ""
         type: string
       preset:
-        description: "Parameter preset: edge = 2026 optimization-study winner (either-EMA touch, rally gate, wait 8-10, wide SL, no trail, hold 10; IS/OOS-validated, see optimize_5phase_touch_pdc.py); default = flag-and-pole touch_pdc parity (both-EMA touch, wait<=10, swing SL, EMA9 trail, hold 5)"
+        description: "Parameter preset: edge = 2026 optimization-study winner (either-EMA touch, rally gate, wait 9-10, Dry90 10-30, wide SL, no trail, hold 10; IS/OOS-validated, see optimize_5phase_touch_pdc.py); default = flag-and-pole touch_pdc parity (both-EMA touch, wait<=10, swing SL, EMA9 trail, hold 5)"
         required: false
         default: "edge"
         type: choice
