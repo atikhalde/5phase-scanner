@@ -1,5 +1,7 @@
 """
-Exact same conditions which produced 1291 trades on full NSE EQ 2075
+5-Phase Pattern Scanner — same engine family as the historical 1291-trade
+study (that study ran the OLD 90-180d anchor window; since 2026-12-28 the
+Phase-1 anchor age is 90+ trading days with NO upper cap).
 Final v8 with rally continuation filter (ABDL fix)
 
 Phase1: Anchor = max High 90+ trading days ago (max High of ALL bars before i-90, no upper age cap), DaysSince >= 90, not broken by CLOSE last 90 days
@@ -53,6 +55,16 @@ def prepare_df(hist_df):
     df['Dry30'] = df['Dry'].rolling(30).sum()
     df['EMA50'] = df['Close'].ewm(span=50, adjust=False).mean()
     return df
+
+# ---------------------------------------------------------------------------
+# Shared data floor for anchor evaluation. The Phase-1 anchor age is UNCAPPED
+# (min 90 days, no upper cap), so the amount of history a backtest loads IS
+# the effective upper bound on how old an anchor may be. Every backtest
+# engine and workflow must load data at least back to this floor so the
+# breakout condition is IDENTICAL in every run (enforced by
+# test_workflow_parity.py).
+# ---------------------------------------------------------------------------
+ANCHOR_HISTORY_FLOOR = "2019-06-01"
 
 # ---------------------------------------------------------------------------
 # Shared Phase 1 + Phase 2 + Phase 3 + Phase 4a breakout-confirmation helper.

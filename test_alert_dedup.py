@@ -127,7 +127,9 @@ def run_scanner_twice(module, symbol, df):
 
 def test_end_to_end_daily_and_full_share_state():
     print("[3] repeated scans do not re-send the same Telegram alerts")
-    today = str(pd.Timestamp.today().date())
+    # IST clock (what the scanners' freshness guard compares against), so the
+    # test stays correct even when IST has rolled past midnight UTC.
+    today = str(pd.Timestamp.now(tz='Asia/Kolkata').date())
     df = make_shake_green_df(i_off=17, last='green', end_date=today)
     symbol = "ALEMBICLTD"
 

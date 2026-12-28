@@ -420,7 +420,9 @@ def test_end_to_end_scanner_wiring():
     print("[10] end-to-end through daily_scanner.py and full_scanner.py")
 
     # Data must end on a live session so the freshness guard passes.
-    today_ist = pd.Timestamp.today().normalize()
+    # Use the IST clock (what the scanners compare against) so this test is
+    # correct even when IST has rolled past midnight UTC+5:30.
+    today_ist = pd.Timestamp.now(tz='Asia/Kolkata').normalize()
     df = make_shake_green_df(i_off=17, last='green',
                              end_date=str(today_ist.date()))
 
