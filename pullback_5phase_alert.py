@@ -81,6 +81,7 @@ from alert_state import (
     outbox_enabled,
 )
 from daily_scanner import (
+    LOOKBACK_YEARS,
     get_history_dual_api,
     load_nifty500_symbols,
     is_fresh,
@@ -482,7 +483,7 @@ def discover_trades(symbols: list[str], params: PullbackParams,
     {"trade", "min_pb_low", "feats", "event"}.
     Breadth fails open (empty map) when fewer than 30 symbols were scanned.
     """
-    from_date = from_date or (datetime.now() - timedelta(days=2 * 365))
+    from_date = from_date or (datetime.now() - timedelta(days=LOOKBACK_YEARS * 365))
     to_date = to_date or datetime.now()
     cutoff = (datetime.now() - timedelta(days=lookback_days)).date()
 
@@ -559,7 +560,7 @@ def _send(bot_token, chat_id, msg: str, dry_run: bool, alert_key: str | None = N
 def _frame_feats(symbol: str, frames: dict[str, pd.DataFrame]) -> dict | None:
     df = frames.get(symbol)
     if df is None:
-        df = _fetch_frame(symbol, datetime.now() - timedelta(days=2 * 365), datetime.now())
+        df = _fetch_frame(symbol, datetime.now() - timedelta(days=LOOKBACK_YEARS * 365), datetime.now())
     if df is None or df.empty:
         return None
     d = df.copy()
@@ -751,7 +752,7 @@ def run_postclose(params: PullbackParams, symbols: list[str], dry_run: bool,
 
 def run_explain(params: PullbackParams, symbols: list[str]) -> int:
     for sym in symbols:
-        df = get_history_dual_api(sym, datetime.now() - timedelta(days=2 * 365), datetime.now())
+        df = get_history_dual_api(sym, datetime.now() - timedelta(days=LOOKBACK_YEARS * 365), datetime.now())
         if df is None or df.empty:
             print(f"{sym}: no data")
             continue
