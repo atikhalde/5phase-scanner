@@ -59,10 +59,12 @@ except ImportError:
     DHAN_AVAILABLE = False
 
 UNIVERSE_CSV_URL = "https://archives.nseindia.com/content/indices/ind_nifty500list.csv"
-# ~730 calendar days (~500 trading bars): bounds the LIVE anchor age at ~2y.
-# Backtests load deeper history (scanner.ANCHOR_HISTORY_FLOOR = 2019-06-01);
-# raise this only if live alerts must see anchors older than ~2 years.
-LOOKBACK_YEARS = 2
+# Live discovery history = LOOKBACK_YEARS * 365 calendar days (~5 years,
+# ~1250 trading bars). With the UNCAPPED Phase-1 anchor (min 90d, no max),
+# loaded history IS the max live anchor age — set to 5 years so live alerts
+# see multi-year-base breakouts like the backtests do
+# (backtests load scanner.ANCHOR_HISTORY_FLOOR = 2019-06-01).
+LOOKBACK_YEARS = 5
 SECURITY_MAP = {}
 SECURITY_MAP_FILE = "dhan_security_map.json"
 

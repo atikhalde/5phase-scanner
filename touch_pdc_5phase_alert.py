@@ -77,6 +77,7 @@ from backtest_5phase_touch_pdc import (
     params_from_preset,
 )
 from daily_scanner import (
+    LOOKBACK_YEARS,
     get_history_dual_api,
     is_fresh,
     ist_now,
@@ -327,7 +328,7 @@ def run_intraday(params: TouchPdcParams, symbols: list, dry_run: bool,
     st = load_own_state(state_path or _state_path())
     today_str = (as_of or ist_today()).isoformat()
     start_str, end_str = _window(as_of or date.fromisoformat(today_str))
-    from_date = (as_of or ist_today()) - timedelta(days=730)
+    from_date = (as_of or ist_today()) - timedelta(days=LOOKBACK_YEARS * 365)
     to_date = datetime.combine(as_of or ist_today(), datetime.max.time())
     forming_min = _forming_after_min()
     in_forming = force or _hhmm(now) >= forming_min
@@ -394,7 +395,7 @@ def run_postclose(params: TouchPdcParams, symbols: list, dry_run: bool,
     as_of_date = as_of or _completed_session()
     valid_sessions = set(_recent_sessions(catchup_sessions, as_of_date))
     start_str, end_str = _window(as_of_date)
-    from_date = as_of_date - timedelta(days=730)
+    from_date = as_of_date - timedelta(days=LOOKBACK_YEARS * 365)
     to_date = datetime.combine(as_of_date, datetime.max.time())
     book_keys = _book_cycle_keys(st)
     sent = 0
@@ -455,7 +456,7 @@ def run_explain(params: TouchPdcParams, symbols: list,
     as_of_date = as_of or _completed_session()
     start_str = (as_of_date - timedelta(days=120)).isoformat()
     end_str = as_of_date.isoformat()
-    from_date = as_of_date - timedelta(days=730)
+    from_date = as_of_date - timedelta(days=LOOKBACK_YEARS * 365)
     to_date = datetime.combine(as_of_date, datetime.max.time())
     for sym in symbols:
         df = _get_frame(sym, frames, from_date, to_date, fresh_required=False)
@@ -547,7 +548,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.data_dir:
         eff_as_of = as_of_date or _completed_session(now)
         frames = build_frames(symbols, Path(args.data_dir),
-                              (eff_as_of - timedelta(days=730)).isoformat(),
+                              (eff_as_of - timedelta(days=LOOKBACK_YEARS * 365)).isoformat(),
                               eff_as_of.isoformat())
 
     fa = _forming_after_min()

@@ -184,6 +184,23 @@ def test_5y_backtest_never_silently_publishes_stale_sample():
 
 
 # ------------------------------------------------------------ 2. behaviour --
+def test_live_scanners_see_5y_history():
+    """With the Phase-1 anchor age uncapped, the LIVE discovery window is the
+    max live anchor age. All live scanners (daily, full, pullback alert,
+    touch+PDC alert) must load >= 5 years via the shared LOOKBACK_YEARS, with
+    no private 2y literals."""
+    import daily_scanner
+    assert daily_scanner.LOOKBACK_YEARS >= 5, (
+        "live scanners must load >= 5y so deep anchors are visible live")
+    assert "LOOKBACK_YEARS" in (REPO / "full_scanner.py").read_text()
+    pb = (REPO / "pullback_5phase_alert.py").read_text()
+    tp = (REPO / "touch_pdc_5phase_alert.py").read_text()
+    assert "LOOKBACK_YEARS" in pb and "LOOKBACK_YEARS" in tp, (
+        "alert scanners must derive their live history window from daily_scanner.LOOKBACK_YEARS")
+    assert "2 * 365" not in pb, "pullback alert still has a private 2y window literal"
+    assert "days=730" not in tp, "touch+PDC alert still has a private 2y window literal"
+
+
 def test_pullback_enumeration_parity_with_scanner():
     """pullback_5phase.enumerate_5phase_breakouts (pullback alert+backtest
     workflows) must return exactly what scanner._is_phase3_breakout_bar
@@ -233,6 +250,7 @@ if __name__ == "__main__":
     test_workflow_templates_match_live_workflows()
     test_anchor_history_floor_shared_by_all_backtests()
     test_5y_backtest_never_silently_publishes_stale_sample()
+    test_live_scanners_see_5y_history()
     test_pullback_enumeration_parity_with_scanner()
     test_touch_pdc_engine_parity_with_scanner()
-    print("\nAll 9 workflow-parity tests passed.")
+    print("\nAll 10 workflow-parity tests passed.")
