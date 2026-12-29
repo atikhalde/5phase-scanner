@@ -439,3 +439,21 @@ python -m pytest test_5phase_touch_pdc.py -q
 python pullback_5phase_alert.py --mode digest
 python pullback_5phase_alert.py --mode intraday --dry-run --symbols RELIANCE,TCS
 ```
+
+### Phase 4b shakeout / pullback alert confirmation
+
+The standalone **SHAKEOUT / PULLBACK ALERT** runs during the live session and
+requires the latest available intraday price to be strictly above both the daily
+EMA9 and session VWAP, alongside the existing touch, drawdown and volume rules.
+The current daily candle is built from intraday bars, so neither a finalized
+daily close nor an already-published daily bar is required. EMA9 uses previous
+daily closes plus the latest intraday price and remains provisional until close.
+Session VWAP is estimated from Yahoo 1-minute candles as `sum(HLC3 × volume) /
+sum(volume)` from 09:15 IST, not exact trade-by-trade VWAP. The alert displays
+the price and timestamp. Scans are scheduled every 15 minutes, not tick-by-tick.
+
+Missing, stale or incomplete intraday data (including a missing opening minute)
+suppresses the alert. The full-universe and daily scanners fetch intraday data
+for each eligible symbol; feed rate limits can delay scans or suppress alerts.
+The other pattern detectors, watchlists and daily-based alert freshness guards
+are unchanged.

@@ -61,6 +61,11 @@ def format_shakeout_alert(trade, ticker):
     except (TypeError, ValueError):
         level_line = f"Level Tested: Supply/OB Zone ({anchor_high} - {breakout_close})"
 
+    confirmation = ""
+    if all(trade.get(k) is not None for k in ('live_price', 'ema9', 'session_vwap')):
+        confirmation = (f"Live price: {trade['live_price']:.2f} | EMA9: {trade['ema9']:.2f} | "
+                        f"Session VWAP: {trade['session_vwap']:.2f} | As of: {trade.get('price_as_of', '')}\n")
+
     return (
         f"⚡ *SHAKEOUT / PULLBACK ALERT* `{ticker}`\n"
         f"📍 *Phase 4b: Low-Vol Pullback REACHED SSL / Supply / OB*\n"
@@ -70,6 +75,7 @@ def format_shakeout_alert(trade, ticker):
         f"Shakeout Low: {shake_low} on {shake_date} Vol {shake_low_vol}x\n"
         f"Off High {shake_high}: -{drop_pct}% (drawdown since breakout)\n"
         f"{level_line}\n"
+        f"{confirmation}"
         f"Dry90: {dry90} | Awaiting Phase 5 Reversal Entry (Vol>0.6x)"
     )
 

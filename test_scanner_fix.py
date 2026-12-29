@@ -530,7 +530,8 @@ def test_shakeout_today_fires():
     sh = (n - 20) + 3 + 5
     # Cut dataframe up to the shakeout day so today IS the shakeout day
     df_shake = df.iloc[:sh + 1].copy().reset_index(drop=True)
-    res = check_today_events(df_shake)
+    df_shake.loc[sh, ['Close', 'High']] = [136.5, 137.5]
+    res = check_today_events(df_shake, session_snapshot_provider=lambda: dict(df_shake.iloc[-1], vwap=135.0))
     assert res.get('shakeout_today') is not None, "shakeout_today should fire when the low reaches the zone"
     st = res['shakeout_today']
     assert st['shake_low'] == 130.5
@@ -585,7 +586,8 @@ def test_format_shakeout_alert():
     df = make_synthetic(seed=6, with_shakeout_pending=True, shake_low_override=130.5)
     sh = (len(df) - 20) + 3 + 5
     df_shake = df.iloc[:sh + 1].copy().reset_index(drop=True)
-    res = check_today_events(df_shake)
+    df_shake.loc[sh, ['Close', 'High']] = [136.5, 137.5]
+    res = check_today_events(df_shake, session_snapshot_provider=lambda: dict(df_shake.iloc[-1], vwap=135.0))
     st = res['shakeout_today']
     st['ticker'] = 'TESTSTOCK.NS'
     msg = format_shakeout_alert(st, st['ticker'])

@@ -306,6 +306,56 @@ def fetch_yfinance_history(symbol, from_date, to_date):
         print(f"yfinance fail {symbol}: {e}")
         return None
 
+def fetch_session_snapshot(symbol, session_date):
+    """Fetch current-session OHLCV, latest price and approximate VWAP from 1-minute bars.
+
+    Never substitute daily OHLCV for intraday data. Require the opening minute
+    and a recent final minute so a partial/stale session cannot qualify.
+    """
+    try:
+        import numpy as np
+        import yfinance as yf
+        hist = yf.Ticker(f"{symbol}.NS", session=_get_yf_session()).history(
+            start=session_date.strftime('%Y-%m-%d'),
+            end=(session_date + timedelta(days=1)).strftime('%Y-%m-%d'),
+            interval='1m', auto_adjust=True)
+        if hist is None or hist.empty or hist.index.tz is None:
+            return None
+        hist = hist.copy()
+        hist.index = hist.index.tz_convert(IST)
+        hist = hist[(hist.index.date == session_date) &
+                    (hist.index.time >= datetime.strptime('09:15', '%H:%M').time()) &
+                    (hist.index.time < datetime.strptime('15:30', '%H:%M').time())].sort_index()
+        if hist.empty or hist.index[0].hour != 9 or hist.index[0].minute != 15:
+            return None
+        now = ist_now()
+        if session_date != now.date():
+            return None
+        end = min(now, now.replace(hour=15, minute=30, second=0, microsecond=0))
+        age = (end - hist.index[-1].to_pydatetime()).total_seconds()
+        if age < -60 or age > 300:
+            return None
+        values = hist[['Open', 'High', 'Low', 'Close', 'Volume']].apply(pd.to_numeric, errors='coerce')
+        if (not np.isfinite(values.to_numpy()).all() or (values['Volume'] < 0).any()
+                or (values[['Open', 'High', 'Low', 'Close']] <= 0).any().any()):
+            return None
+        volume = values['Volume'].sum()
+        if volume <= 0:
+            return None
+        return {
+            'Date': pd.Timestamp(session_date),
+            'Open': float(values['Open'].iloc[0]),
+            'High': float(values['High'].max()),
+            'Low': float(values['Low'].min()),
+            'Close': float(values['Close'].iloc[-1]),
+            'Volume': float(volume),
+            'vwap': float((((values['High'] + values['Low'] + values['Close']) / 3) * values['Volume']).sum() / volume),
+            'as_of': hist.index[-1],
+        }
+    except Exception as exc:
+        print(f"Session VWAP unavailable for {symbol}: {exc}")
+        return None
+
 def get_history_dual_api(symbol, from_date, to_date):
     df = fetch_dhan_history(symbol, from_date, to_date)
     if df is not None and not df.empty and len(df) >= 150:
@@ -425,7 +475,7 @@ def run_daily_scan():
             d = last_data_date(df)
             if latest_data_date is None or (d and d > latest_data_date):
                 latest_data_date = d
-            result = check_today_events(df)
+            result = check_today_events(df, session_snapshot_provider=lambda: fetch_session_snapshot(sym, ist_today()))
             if result['all_trades']:
                 tickers_with_trades += 1
                 for tr in result['all_trades']:
@@ -536,9 +586,14 @@ def run_daily_scan():
     # as a new report/alert. Never publish actionable output without a bar dated
     # today in IST. This also safely silences manual dispatches on closed days.
     if not has_current_session_data(latest_data_date):
+        # A verified same-session intraday snapshot can support the shakeout
+        # alert even when the daily feed has not published today's bar. Other
+        # daily-based alerts and the report remain suppressed.
+        for tr in shakeout_today:
+            send_once("shakeout", tr, format_shakeout_alert(tr, tr['ticker']))
         print(
             f"No current-session bar (latest data date {latest_data_date}; "
-            f"IST date {today_str}); suppressing report and alerts."
+            f"IST date {today_str}); suppressing daily report and daily-based alerts."
         )
         save_alert_state(alert_registry)
         return

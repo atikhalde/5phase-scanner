@@ -749,7 +749,7 @@ def _is_phase4b_shakeout_today(df, pending_list, today_idx, vol_shake_max=1.0, d
     return None
 
 
-def check_today_events(df):
+def check_today_events(df, session_snapshot_provider=None):
     if len(df) < 250:
         return {'breakout_today': None, 'shakeout_today': None, 'watchlist': [],
                 'reversal_today': None, 'all_trades': [], 'watchlist_30': [],
@@ -779,9 +779,36 @@ def check_today_events(df):
             reversal_today = tr
             break
 
-    # shakeout_today:
-    # Phase 4b low-volume pullback / shakeout touching SSL / Supply / Order Block today
-    shakeout_today = _is_phase4b_shakeout_today(df_prep, pending, len(df_prep) - 1)
+    # The Phase 4b alert alone uses the current intraday session. Daily feeds
+    # can lag or omit today's bar, so construct it from the same minute bars
+    # used for VWAP and leave the other event detectors untouched.
+    shakeout_today = None
+    if session_snapshot_provider:
+        try:
+            snapshot = session_snapshot_provider()
+            if snapshot:
+                day = pd.Timestamp(snapshot['Date']).normalize()
+                last_day = pd.Timestamp(df_prep.iloc[-1]['Date']).normalize()
+                if day >= last_day and (day - last_day).days <= 4:
+                    values = [float(snapshot[k]) for k in ('Open', 'High', 'Low', 'Close', 'Volume', 'vwap')]
+                    op, high, low, price, volume, vwap = values
+                    if (all(np.isfinite(values)) and min(op, high, low, price, vwap) > 0
+                            and volume > 0 and low <= min(op, price) <= max(op, price) <= high):
+                        live_df = df_prep[['Date', 'Open', 'High', 'Low', 'Close', 'Volume']].copy()
+                        if day == last_day:
+                            live_df = live_df.iloc[:-1]
+                        live_bar = pd.DataFrame([dict(Date=day, Open=op, High=high, Low=low,
+                                                      Close=price, Volume=volume)])
+                        live_df = prepare_df(pd.concat([live_df, live_bar], ignore_index=True))
+                        live_pending = detect_pending_breakouts(live_df, lookback_days=60)
+                        candidate = _is_phase4b_shakeout_today(live_df, live_pending, len(live_df) - 1)
+                        ema9 = live_df['Close'].ewm(span=9, adjust=False).mean().iloc[-1]
+                        if candidate and np.isfinite(ema9) and price > ema9 and price > vwap:
+                            candidate.update(live_price=price, ema9=float(ema9), session_vwap=vwap,
+                                             price_as_of=snapshot.get('as_of'))
+                            shakeout_today = candidate
+        except Exception as exc:
+            print(f"Live shakeout confirmation unavailable: {exc}")
 
     # ADD-ON (2026-09-25): shake low on the PREVIOUS bar + GREEN candle on the
     # latest bar.  Purely additive -- evaluated independently of the strict
