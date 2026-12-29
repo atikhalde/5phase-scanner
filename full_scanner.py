@@ -78,6 +78,7 @@ from alert_state import (
 # its run_daily_scan() only executes under `if __name__ == "__main__"`.)
 from daily_scanner import (
     get_history_dual_api,
+    fetch_session_snapshot,
     is_fresh,
     last_data_date,
     expected_trading_day,
@@ -254,7 +255,7 @@ def run_full_scan():
             d = last_data_date(df)
             if latest_data_date is None or (d and d > latest_data_date):
                 latest_data_date = d
-            result = check_today_events(df)
+            result = check_today_events(df, session_snapshot_provider=lambda: fetch_session_snapshot(sym, ist_today()))
             if result['all_trades']:
                 tickers_with_trades += 1
                 for tr in result['all_trades']:
@@ -368,9 +369,14 @@ def run_full_scan():
     # as a new report/alert. Never publish actionable output without a bar dated
     # today in IST. This also safely silences manual dispatches on closed days.
     if not has_current_session_data(latest_data_date):
+        # A verified same-session intraday snapshot can support the shakeout
+        # alert even when the daily feed has not published today's bar. Other
+        # daily-based alerts and the report remain suppressed.
+        for tr in shakeout_today:
+            send_once("shakeout", tr, format_shakeout_alert(tr, tr['ticker']))
         print(
             f"No current-session bar (latest data date {latest_data_date}; "
-            f"IST date {today_str}); suppressing report and alerts."
+            f"IST date {today_str}); suppressing daily report and daily-based alerts."
         )
         save_alert_state(alert_registry)
         return
