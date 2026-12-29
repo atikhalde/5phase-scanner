@@ -179,6 +179,11 @@ class TouchPdcParams:
     max_hold_days: int = 5           # touch_pdc opt fallback (production gap: 15)
     round_trip_cost_pct: float = 0.25
 
+    # Entry-quality gates (validated by the 2026 optimization/validation study)
+    min_entry_vol_ratio: float = 0.0   # reject entries whose entry-bar VolRatio < this (0 = off; edge: 0.5)
+    require_bull_regime: bool = False  # reject entries when the market index is not bullish (see regime_index_csv)
+    regime_index_csv: str = ""          # path to a daily index CSV (Date,Close) used by require_bull_regime
+
 
 PRESET_CHOICES = ("default", "edge")
 
@@ -217,6 +222,10 @@ def params_from_preset(preset: str = "edge") -> TouchPdcParams:
             sl_buffer_pct=0.5,
             trail_mode="none",
             max_hold_days=10,
+            # Entry-quality gate validated by the 2026 optimization/validation
+            # study: entry-bar VolRatio >= 0.5 is the only threshold that improves
+            # both IS and OOS on every sample (OPT1 PF 3.16->4.70, OPT3 3.55->5.13).
+            min_entry_vol_ratio=0.5,
         )
     raise ValueError(f"Unknown preset {preset!r} (expected {PRESET_CHOICES})")
 
@@ -511,6 +520,45 @@ def normalize_daily(df: pd.DataFrame) -> pd.DataFrame:
 
 _DOW_NUMS = {"Mon": 0, "Tue": 1, "Wed": 2, "Thu": 3, "Fri": 4, "Sat": 5, "Sun": 6}
 
+# Market-regime gate support: lazily loaded, cached index series + regime map.
+# require_bull_regime rejects entries taken on days the market index is not
+# bullish (close > EMA200 and 60-day return > +2%). Off by default.
+_REGIME_CACHE: Dict[str, Dict[str, str]] = {}
+
+
+def _load_regime_map(csv_path: str) -> Dict[str, str]:
+    """{YYYY-MM-DD: regime} for a daily index CSV (Date,Close), cached."""
+    if not csv_path:
+        return {}
+    if csv_path in _REGIME_CACHE:
+        return _REGIME_CACHE[csv_path]
+    try:
+        idx = pd.read_csv(csv_path)
+        idx["Date"] = pd.to_datetime(idx["Date"])
+        idx = idx.sort_values("Date").reset_index(drop=True)
+        close = idx["Close"].astype(float).to_numpy()
+        dates = idx["Date"].dt.strftime("%Y-%m-%d").to_numpy()
+        ema200 = pd.Series(close).ewm(span=200, adjust=False).mean().to_numpy()
+        ret60 = pd.Series(close).pct_change(60).to_numpy() * 100.0
+        out: Dict[str, str] = {}
+        for i in range(len(idx)):
+            if np.isnan(ema200[i]) or np.isnan(ret60[i]):
+                out[str(dates[i])] = "NA"
+                continue
+            c, e, rr = float(close[i]), float(ema200[i]), float(ret60[i])
+            if c > e and rr > 2.0:
+                out[str(dates[i])] = "BULLISH"
+            elif c < e and rr < -2.0:
+                out[str(dates[i])] = "BEARISH"
+            else:
+                out[str(dates[i])] = "SIDEWAYS"
+        _REGIME_CACHE[csv_path] = out
+        return out
+    except Exception as exc:
+        logger.warning("regime index load failed (%s): %s", csv_path, exc)
+        _REGIME_CACHE[csv_path] = {}
+        return {}
+
 
 def _dow_set(dows: Iterable[str] | None) -> Optional[set]:
     if not dows:
@@ -651,6 +699,23 @@ def backtest_symbol_5phase_touch_pdc(
             _bump(funnel, "pdc_fail")
             continue
         _bump(funnel, "pdc_pass")
+
+        # --- Entry-quality gate: entry-bar volume ratio (validated: >= 0.5) ---
+        _entry_vr = float(vol_ratio[entry_idx]) if entry_idx < len(vol_ratio) else float("nan")
+        entry_vol_ratio = round(_entry_vr, 3) if math.isfinite(_entry_vr) else None
+        if p.min_entry_vol_ratio > 0.0 and (
+            entry_vol_ratio is None or entry_vol_ratio < float(p.min_entry_vol_ratio)
+        ):
+            _bump(funnel, "entry_vol_below_min")
+            continue
+
+        # --- Optional market-regime gate (off by default; needs regime_index_csv) ---
+        if p.require_bull_regime:
+            _regime_map = _load_regime_map(str(p.regime_index_csv))
+            _entry_date_str = dates_str[entry_idx]
+            if _regime_map and _entry_date_str in _regime_map and _regime_map[_entry_date_str] != "BULLISH":
+                _bump(funnel, "regime_not_bull")
+                continue
 
         # Optional minimum-wait filter (edge preset: late touches only)
         if int(p.min_wait_days) > 0 and (entry_idx - g) < int(p.min_wait_days):
@@ -1101,6 +1166,8 @@ def _rules_text(meta: Dict[str, Any]) -> str:
         f"risk band {p.get('min_risk_pct', 5)}-{p.get('max_risk_pct', 12)}%; "
         f"{trail}; {p.get('max_hold_days', 5)}d hold cap; "
         f"cost {p.get('round_trip_cost_pct', 0.25)}% round-trip\n"
+        f"Gates  : entry VolRatio >= {p.get('min_entry_vol_ratio', 0) or 0}; "
+        f"market-regime gate: {'ON' if p.get('require_bull_regime') else 'OFF'}\n"
         f"Bands  : signal close > ₹{p.get('min_signal_price', 100)}, "
         f"entry ₹{p.get('min_entry_price', 100)}-{p.get('max_entry_price', 2000)}, "
         f"Dow gate: {dows}"
@@ -1405,8 +1472,11 @@ def _render_funnel_page(pdf, meta, page_num, total_pages):
     sig_rej = (f.get("signal_le_min_price", 0) + f.get("signal_price_low", 0)
                + f.get("signal_price_high", 0) + f.get("dry90_above_max", 0))
     entry_rej = f.get("entry_price_low", 0) + f.get("entry_price_high", 0) + f.get("bad_entry", 0)
+    vol_rej = f.get("entry_vol_below_min", 0)
+    regime_rej = f.get("regime_not_bull", 0)
     risk_rej = f.get("risk_below_min", 0) + f.get("risk_above_max", 0) + f.get("bad_sl", 0)
     rally_rej = f.get("rally_fail", 0)
+    after_wait = f.get("pdc_pass", 0) - f.get("wait_below_min", 0)
     stages = [
         ("Phase-3 breakouts (Stage-1)", f.get("breakouts", 0)),
         (f"After signal-price/Dry90 gates (rejected {sig_rej})", f.get("breakouts", 0) - sig_rej),
@@ -1415,11 +1485,15 @@ def _render_funnel_page(pdf, meta, page_num, total_pages):
          f.get("touch", 0) - f.get("touch_no_room_for_pdc", 0)),
         (f"PDC pass: next close >EMA9 & >PDC (rejected {f.get('pdc_fail', 0)})", f.get("pdc_pass", 0)),
         (f"After min-wait>={p.get('min_wait_days', 0)}d (rejected {f.get('wait_below_min', 0)})",
-         f.get("pdc_pass", 0) - f.get("wait_below_min", 0)),
+         after_wait),
         (f"After rally-by-entry gate ({'ON' if p.get('require_rally_by_entry') else 'OFF'}; rejected {rally_rej})",
-         f.get("pdc_pass", 0) - f.get("wait_below_min", 0) - rally_rej),
+         after_wait - rally_rej),
+        (f"After entry-volume gate (>={p.get('min_entry_vol_ratio', 0)}; rejected {vol_rej})",
+         after_wait - rally_rej - vol_rej),
+        (f"After market-regime gate ({'ON' if p.get('require_bull_regime') else 'OFF'}; rejected {regime_rej})",
+         after_wait - rally_rej - vol_rej - regime_rej),
         (f"After entry-price band (rejected {entry_rej})",
-         f.get("pdc_pass", 0) - f.get("wait_below_min", 0) - rally_rej - entry_rej),
+         after_wait - rally_rej - vol_rej - regime_rej - entry_rej),
         (f"Trades taken after risk band (rejected {risk_rej})", f.get("trades", 0)),
     ]
     base = stages[0][1] or 0
@@ -1942,6 +2016,14 @@ def _parse_args(argv=None):
     ap.add_argument("--max-risk-pct", type=float, default=None)
     ap.add_argument("--max-hold-days", type=int, default=None)
     ap.add_argument("--round-trip-cost-pct", type=float, default=None)
+    ap.add_argument("--min-entry-vol-ratio", type=float, default=None,
+                    help="Reject entries whose entry-bar VolRatio is below this (0 = off; edge preset: 0.5)")
+    ap.add_argument("--require-bull-regime", dest="require_bull_regime",
+                    action=argparse.BooleanOptionalAction, default=None,
+                    help="Reject entries taken when the market index is not bullish "
+                         "(needs --regime-index-csv; off by default)")
+    ap.add_argument("--regime-index-csv", type=str, default=None,
+                    help="Path to a daily index CSV (Date,Close) for --require-bull-regime")
 
     ap.add_argument("--out-csv", type=str, default="output/backtest/5phase_touch_pdc_trades.csv")
     ap.add_argument("--out-pdf", type=str, default="output/backtest/5phase_touch_pdc_report.pdf")
@@ -1976,12 +2058,15 @@ def main(argv=None) -> int:
         ("min_entry_price", float), ("max_entry_price", float), ("min_signal_price", float),
         ("sl_buffer_pct", float), ("min_risk_pct", float), ("max_risk_pct", float),
         ("max_hold_days", int), ("round_trip_cost_pct", float),
+        ("min_entry_vol_ratio", float), ("regime_index_csv", str),
     ]:
         _v = getattr(args, _attr)
         if _v is not None:
             _overrides[_attr] = _cast(_v)
     if args.require_rally_by_entry is not None:
         _overrides["require_rally_by_entry"] = bool(args.require_rally_by_entry)
+    if args.require_bull_regime is not None:
+        _overrides["require_bull_regime"] = bool(args.require_bull_regime)
     if args.require_both_ema_touch is not None:
         _overrides["require_both_ema_touch"] = bool(args.require_both_ema_touch)
     if args.trail_mode is not None:
