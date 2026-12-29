@@ -63,6 +63,21 @@ on:
         required: false
         default: ""
         type: string
+      min_entry_vol_ratio:
+        description: "Entry-bar volume floor: reject entries whose entry-bar VolRatio is below this (blank = preset default; edge preset: 0.5, validated 2026 study)"
+        required: false
+        default: ""
+        type: string
+      require_bull_regime:
+        description: "Reject entries taken when the market index is not bullish (needs regime_index_csv; off by default)"
+        required: false
+        default: false
+        type: boolean
+      regime_index_csv:
+        description: "Path to a daily index CSV (Date,Close) for the bull-regime gate (blank = off)"
+        required: false
+        default: ""
+        type: string
       preset:
         description: "Parameter preset: edge = 2026 optimization-study winner (either-EMA touch, rally gate, wait 9-10, Dry90 10-30, wide SL, no trail, hold 10; IS/OOS-validated, see optimize_5phase_touch_pdc.py); default = flag-and-pole touch_pdc parity (both-EMA touch, wait<=10, swing SL, EMA9 trail, hold 5)"
         required: false
@@ -114,6 +129,9 @@ jobs:
           PRESET: ${{ inputs.preset || 'edge' }}
           MAX_WAIT: ${{ inputs.max_wait_days }}
           MAX_HOLD: ${{ inputs.max_hold_days }}
+          MIN_ENTRY_VOL: ${{ inputs.min_entry_vol_ratio }}
+          REQUIRE_BULL_REGIME: ${{ inputs.require_bull_regime }}
+          REGIME_INDEX_CSV: ${{ inputs.regime_index_csv }}
           SWEEP: ${{ inputs.sweep }}
         run: |
           set -euo pipefail
@@ -132,6 +150,15 @@ jobs:
           fi
           if [[ -n "$MAX_HOLD" ]]; then
             ARGS+=(--max-hold-days "$MAX_HOLD")
+          fi
+          if [[ -n "$MIN_ENTRY_VOL" ]]; then
+            ARGS+=(--min-entry-vol-ratio "$MIN_ENTRY_VOL")
+          fi
+          if [[ "$REQUIRE_BULL_REGIME" == "true" ]]; then
+            ARGS+=(--require-bull-regime)
+          fi
+          if [[ -n "$REGIME_INDEX_CSV" ]]; then
+            ARGS+=(--regime-index-csv "$REGIME_INDEX_CSV")
           fi
           if [[ -n "$SYMBOLS" ]]; then
             ARGS+=(--symbols "$SYMBOLS")
@@ -172,6 +199,8 @@ jobs:
           print("## 5-Phase Breakout EMA9/EMA15 Touch + PDC Backtest\n")
           print(f"Window `{meta.get('period', '-')}` | symbols fetched `{meta.get('symbols_fetched', '-')}` "
                 f"| rally-by-entry `{'ON' if p.get('require_rally_by_entry') else 'OFF'}` "
+                f"| entry-vol gate `>={p.get('min_entry_vol_ratio', 0)}` "
+                f"| regime gate `{'ON' if p.get('require_bull_regime') else 'OFF'}` "
                 f"| preset `{p.get('preset_name', 'edge')}` | universe `{(meta.get('universe') or {}).get('kind', '-')}` | max_wait `{p.get('max_wait_days', '-')}`d | hold cap `{p.get('max_hold_days', '-')}`d\n")
           print("Funnel: " + " → ".join(f"{k}={v}" for k, v in fn.items()) + "\n")
           sweep = meta.get("sweep") or []

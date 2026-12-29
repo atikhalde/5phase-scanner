@@ -514,10 +514,28 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--dry-run", action="store_true", help="Print alerts instead of sending to Telegram")
     ap.add_argument("--force", action="store_true",
                     help="Run intraday forming scan even before 14:45 IST / outside market hours")
+    ap.add_argument("--min-entry-vol-ratio", type=float, default=None,
+                    help="Override the entry-bar VolRatio floor (0 = off; edge preset: 0.5)")
+    ap.add_argument("--require-bull-regime", dest="require_bull_regime",
+                    action=argparse.BooleanOptionalAction, default=None,
+                    help="Reject entries when the market index is not bullish "
+                         "(needs --regime-index-csv; off by default)")
+    ap.add_argument("--regime-index-csv", type=str, default=None,
+                    help="Path to a daily index CSV (Date,Close) for --require-bull-regime")
     args = ap.parse_args(argv)
 
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     params = params_from_preset(args.preset)
+    from dataclasses import replace as _dc_replace
+    _overrides = {}
+    if args.min_entry_vol_ratio is not None:
+        _overrides["min_entry_vol_ratio"] = float(args.min_entry_vol_ratio)
+    if args.require_bull_regime is not None:
+        _overrides["require_bull_regime"] = bool(args.require_bull_regime)
+    if args.regime_index_csv is not None:
+        _overrides["regime_index_csv"] = str(args.regime_index_csv)
+    if _overrides:
+        params = _dc_replace(params, **_overrides)
     state_path = _state_path(args.state or None)
     as_of_date = date.fromisoformat(args.as_of) if args.as_of else None
 
